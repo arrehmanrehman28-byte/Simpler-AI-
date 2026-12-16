@@ -990,23 +990,23 @@ bool run_agent_tool(const std::string& reply, const Config& cfg, std::string& re
   if (action == "run_command") preview << "\n\n$ " << t["command"].as_string();
   if (action == "open_target") preview << "\nTarget: " << t["target"].as_string();
   if (action == "apply_patch") {
-    preview << "\\n\\n--- unified patch preview ---\\n";
+    preview << "\n\n--- unified patch preview ---\n";
     std::string shown = patch_text;
-    if (shown.size() > 7000) shown = shown.substr(0, 7000) + "\\n... [patch preview truncated]";
-    preview << shown << "\\n--- end patch ---";
+    if (shown.size() > 7000) shown = shown.substr(0, 7000) + "\n... [patch preview truncated]";
+    preview << shown << "\n--- end patch ---";
   }
   if (action == "write_file") {
     std::string proposed = t["content"].as_string();
     std::ifstream old_file(target, std::ios::binary);
     if (old_file) {
       std::string old((std::istreambuf_iterator<char>(old_file)), std::istreambuf_iterator<char>());
-      if (old.size() > 2500) old = old.substr(0, 2500) + "\\n... [current file preview truncated]";
-      preview << "\\n\\n--- current file ---\\n" << old << "\\n--- end current ---";
-    } else preview << "\\n\\nCreating a new file.";
-    if (proposed.size() > 5000) proposed = proposed.substr(0, 5000) + "\\n... [proposal preview truncated]";
-    preview << "\\n\\n--- proposed replacement ---\\n" << proposed << "\\n--- end proposal ---";
+      if (old.size() > 2500) old = old.substr(0, 2500) + "\n... [current file preview truncated]";
+      preview << "\n\n--- current file ---\n" << old << "\n--- end current ---";
+    } else preview << "\n\nCreating a new file.";
+    if (proposed.size() > 5000) proposed = proposed.substr(0, 5000) + "\n... [proposal preview truncated]";
+    preview << "\n\n--- proposed replacement ---\n" << proposed << "\n--- end proposal ---";
   }
-  preview << "\\n\\nApprove this action?";
+  preview << "\n\nApprove this action?";
   bool approved = approve ? approve(preview.str()) : false;
   if (!approved) {
     result = "User denied the proposed tool action.";
