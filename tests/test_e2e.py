@@ -195,6 +195,23 @@ def main():
             assert "echo:hello world (temp=0.7)" in run_res.stdout, run_res.stdout
             assert "Ready: demo" in run_res.stderr
 
+            # 5b. Agent applies a proposed unified diff only after an explicit approval.
+            project = os.path.join(tmp, "agent-project")
+            os.makedirs(project)
+            with open(os.path.join(project, "hello.txt"), "w", encoding="utf-8") as f:
+                f.write("old\n")
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+            agent = subprocess.run(
+                [os.path.abspath(bin_path), "agent", "demo"], cwd=project, env=env,
+                input="agent patch test\ny\n/bye\n", capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=40,
+            )
+            assert agent.returncode == 0, agent.stdout + agent.stderr
+            with open(os.path.join(project, "hello.txt"), encoding="utf-8") as f:
+                assert f.read() == "new\n", agent.stdout + agent.stderr
+            backups = [n for n in os.listdir(project) if n.startswith("hello.txt.simpler-backup-")]
+            assert len(backups) == 1
+
             # 6. `simpler ps` shows active model + OpenAI `/v1/models` lists it.
             ps = json.loads(run_cli(bin_path, ["ps", "--json"], env).stdout)
             assert len(ps["models"]) == 1 and ps["models"][0]["name"] == "demo"

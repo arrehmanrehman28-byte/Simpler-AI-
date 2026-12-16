@@ -123,7 +123,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         reasoning = ""
-        if DEMO_MODE:
+        if "agent patch test" in str(last_user).lower():
+            reply = (
+                "I can make the requested edit with a reviewable patch.\n\n"
+                "```simpler-tool\n"
+                '{"action":"apply_patch","patch":"diff --git a/hello.txt b/hello.txt\\n--- a/hello.txt\\n+++ b/hello.txt\\n@@ -1 +1 @@\\n-old\\n+new\\n"}'
+                "\n```"
+            )
+        elif DEMO_MODE:
             reasoning, reply = build_demo_reply(last_user, model, req.get("temperature"))
         else:
             reply = f"echo:{last_user} (temp={req.get('temperature')})"
