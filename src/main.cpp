@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <iostream>
 #include <signal.h>
 #include <sstream>
@@ -47,6 +49,97 @@ void on_signal(int) {
   g_interrupted.store(true);
 }
 
+#ifdef _WIN32
+std::atomic<bool> g_serve_active{false};
+std::atomic<bool> g_serve_done{false};
+
+// Returns true when Windows spawned a fresh console exclusively for this process
+// (e.g. double-clicking simpler.exe in Explorer or Chrome's downloads bar).
+bool launched_in_own_console() {
+  if (!is_tty(STDIN_FILENO) || !is_tty(STDOUT_FILENO)) return false;
+  DWORD pids[4] = {};
+  return ::GetConsoleProcessList(pids, 4) == 1;
+}
+
+void wait_before_close() {
+  std::cout << "\nPress Enter to close this window..." << std::flush;
+  std::string dummy;
+  std::getline(std::cin, dummy);
+}
+
+BOOL WINAPI win32_console_handler(DWORD ctrl_type) {
+  switch (ctrl_type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+      g_interrupted.store(true);
+      if (g_serve_active.load()) {
+        for (int i = 0; i < 80 && !g_serve_done.load(); ++i) {
+          sleep_ms(50);
+        }
+      }
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
+void write_crash_log_win32(const char* msg, size_t len) {
+  char home[MAX_PATH] = {};
+  DWORD n = ::GetEnvironmentVariableA("USERPROFILE", home, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH - 32) return;
+  char dir[MAX_PATH] = {};
+  std::snprintf(dir, sizeof(dir), "%s\\.simpler-ai", home);
+  ::CreateDirectoryA(dir, nullptr);
+  char path[MAX_PATH] = {};
+  std::snprintf(path, sizeof(path), "%s\\crash.log", dir);
+  HANDLE h = ::CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    ::WriteFile(h, msg, static_cast<DWORD>(len), &written, nullptr);
+    ::CloseHandle(h);
+  }
+}
+
+LONG WINAPI win32_unhandled_exception(EXCEPTION_POINTERS* ep) {
+  unsigned long code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+  void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+  char buf[512];
+  int len = std::snprintf(
+      buf, sizeof(buf),
+      "\n[simpler] Fatal error: unhandled exception 0x%08lX at %p (Simpler AI v%s)\n"
+      "[simpler] Crash details saved to %%USERPROFILE%%\\.simpler-ai\\crash.log\n",
+      code, addr, kVersion);
+  if (len > 0) {
+    size_t slen = static_cast<size_t>(std::min<int>(len, static_cast<int>(sizeof(buf) - 1)));
+    HANDLE herr = ::GetStdHandle(STD_ERROR_HANDLE);
+    if (herr && herr != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      ::WriteFile(herr, buf, static_cast<DWORD>(slen), &written, nullptr);
+    }
+    write_crash_log_win32(buf, slen);
+  }
+  if (launched_in_own_console()) {
+    const char prompt[] = "\nPress Enter to close this window...";
+    HANDLE hout = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hout && hout != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      ::WriteFile(hout, prompt, static_cast<DWORD>(sizeof(prompt) - 1), &written, nullptr);
+    }
+    HANDLE hin = ::GetStdHandle(STD_INPUT_HANDLE);
+    if (hin && hin != INVALID_HANDLE_VALUE) {
+      char ch = 0;
+      DWORD got = 0;
+      ::ReadFile(hin, &ch, 1, &got, nullptr);
+    }
+  }
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 std::string client_host(const Config& cfg) {
   return (cfg.host.empty() || cfg.host == "0.0.0.0") ? "127.0.0.1" : cfg.host;
 }
@@ -54,7 +147,8 @@ std::string client_host(const Config& cfg) {
 bool daemon_alive(const Config& cfg) {
   HttpResponse r = http_request(client_host(cfg), cfg.port, "GET", "/health", "",
                                 "application/json", 500);
-  return r.error.empty() && r.status == 200;
+  return r.error.empty() && r.status == 200 &&
+         r.body.find("\"status\"") != std::string::npos;
 }
 
 bool ensure_daemon_running(const Config& cfg, std::string& err) {
@@ -94,7 +188,7 @@ bool ensure_daemon_running(const Config& cfg, std::string& err) {
   void* proc_v = nullptr;
   void* thread_v = nullptr;
   unsigned long child_pid = 0, werr = 0;
-  unsigned long flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+  unsigned long flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
   bool ok = win32_spawn_process(args, nul_in, log_h, log_h, flags,
                                 proc_v, thread_v, child_pid, werr);
   if (nul_in) ::CloseHandle(static_cast<HANDLE>(nul_in));
@@ -338,22 +432,17 @@ std::string extract_error(const std::string& body) {
   return body.empty() ? "unknown error" : body;
 }
 
-int cmd_serve(int argc, char** argv, Config& cfg) {
-  LoadOverrides ov;
-  bool serve_mode = true, ok = true;
-  for (int i = 2; i < argc; ++i) {
-    if (!parse_common_flag(i, argc, argv, cfg, ov, serve_mode, ok)) {
-      std::cerr << "error: unknown flag '" << argv[i] << "'\n";
-      return 2;
-    }
-    if (!ok) return 2;
-  }
-
+int run_serve(const Config& cfg, bool open_browser) {
   g_interrupted.store(false);
   ::signal(SIGINT, on_signal);
   ::signal(SIGTERM, on_signal);
 #ifdef SIGPIPE
   ::signal(SIGPIPE, SIG_IGN);
+#endif
+#ifdef _WIN32
+  g_serve_done.store(false);
+  g_serve_active.store(true);
+  ::SetConsoleCtrlHandler(win32_console_handler, TRUE);
 #endif
 
   ApiServer server(cfg);
@@ -369,15 +458,60 @@ int cmd_serve(int argc, char** argv, Config& cfg) {
     }
   });
 
+  std::thread browser_thread;
+  if (open_browser && cfg.webui) {
+    browser_thread = std::thread([cfg, &done]() {
+      for (int i = 0; i < 60 && !done.load() && !g_interrupted.load(); ++i) {
+        if (daemon_alive(cfg)) {
+          std::string url = "http://" + client_host(cfg) + ":" + std::to_string(cfg.port) + "/ui";
+          std::cout << "\nOpening Simpler AI Web Studio at " << url << "\n"
+                    << "Keep this window open while using Simpler AI. Close it or press Ctrl+C to stop.\n"
+                    << std::flush;
+#ifdef _WIN32
+          ::ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+          return;
+        }
+        sleep_ms(100);
+      }
+    });
+  }
+
   std::string err;
   bool ran = server.run(err);
   done.store(true);
+  if (browser_thread.joinable()) browser_thread.join();
   sig_watcher.join();
+#ifdef _WIN32
+  g_serve_done.store(true);
+  g_serve_active.store(false);
+  ::SetConsoleCtrlHandler(win32_console_handler, FALSE);
+#endif
   if (!ran) {
     std::cerr << "error: " << err << "\n";
+    if (err.find("10048") != std::string::npos ||
+        to_lower(err).find("address already in use") != std::string::npos ||
+        to_lower(err).find("bind") != std::string::npos) {
+      std::cerr << "Tip: port " << cfg.port
+                << " may already be in use (for example by another Simpler AI or Ollama instance).\n"
+                << "     Close it or run: simpler serve --port " << (cfg.port + 1) << "\n";
+    }
     return 1;
   }
   return 0;
+}
+
+int cmd_serve(int argc, char** argv, Config& cfg) {
+  LoadOverrides ov;
+  bool serve_mode = true, ok = true;
+  for (int i = 2; i < argc; ++i) {
+    if (!parse_common_flag(i, argc, argv, cfg, ov, serve_mode, ok)) {
+      std::cerr << "error: unknown flag '" << argv[i] << "'\n";
+      return 2;
+    }
+    if (!ok) return 2;
+  }
+  return run_serve(cfg, false);
 }
 
 int cmd_pull(int argc, char** argv, Config& cfg) {
@@ -679,7 +813,11 @@ int cmd_info(int argc, char** argv, Config& cfg) {
             << " (" << url << ")\n"
             << term::dim("Web Studio:   ") << (cfg.webui ? (url + "/ui") : "disabled (--no-webui)") << "\n"
             << term::dim("Backend:      ") << (backend.empty()
+#ifdef _WIN32
+                                                   ? term::yellow("NOT FOUND (run .\\install-backend.ps1)")
+#else
                                                    ? term::yellow("NOT FOUND (run ./scripts/install-backend.sh)")
+#endif
                                                    : backend) << "\n"
             << term::dim("Config:       ") << cfg.config_path << "\n"
             << term::dim("Models dir:   ") << cfg.models_dir << "\n"
@@ -1105,14 +1243,41 @@ int cmd_run(int argc, char** argv, Config& cfg) {
   return 0;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-  init_platform();
+int run_main(int argc, char** argv, bool own_console) {
   if (argc < 2) {
+#ifdef _WIN32
+    if (own_console) {
+      std::string title = std::string("Simpler AI v") + kVersion;
+      ::SetConsoleTitleA(title.c_str());
+      Config cfg;
+      std::string err;
+      if (!Config::load("", cfg, err)) {
+        std::cerr << "error: " << err << "\n";
+        return 2;
+      }
+      std::string url = "http://" + client_host(cfg) + ":" + std::to_string(cfg.port) + "/ui";
+      if (daemon_alive(cfg)) {
+        std::cout << "Simpler AI v" << kVersion << " is already running at " << url << "\n"
+                  << "Opening it in your browser...\n" << std::flush;
+        ::ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        wait_before_close();
+        return 0;
+      }
+      std::cout << "Starting Simpler AI v" << kVersion << "...\n";
+      if (cfg.resolve_backend().empty()) {
+        std::cout << "Note: llama-server.exe was not found yet. You can still open Web Studio now;\n"
+                  << "      to run local models, run .\\install-backend.ps1 in PowerShell\n"
+                  << "      (or place llama-server.exe in the same folder as simpler.exe).\n\n";
+      }
+      return run_serve(cfg, true);
+    }
+#else
+    (void)own_console;
+#endif
     print_usage();
     return 0;
   }
+  (void)own_console;
   std::string cmd = argv[1];
   if (cmd == "help" || cmd == "-h" || cmd == "--help") {
     print_usage();
@@ -1154,4 +1319,42 @@ int main(int argc, char** argv) {
 
   std::cerr << "error: unknown command '" << cmd << "'. Run `simpler --help`.\n";
   return 2;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+  ::SetUnhandledExceptionFilter(win32_unhandled_exception);
+  bool own_console = launched_in_own_console();
+#else
+  bool own_console = false;
+#endif
+  int rc = 0;
+  try {
+    init_platform();
+    rc = run_main(argc, argv, own_console);
+  } catch (const std::exception& e) {
+    std::string msg = std::string("\n[simpler] Fatal error: ") + e.what() + "\n";
+    std::cerr << msg;
+#ifdef _WIN32
+    write_crash_log_win32(msg.data(), msg.size());
+    std::cerr << "[simpler] Crash details saved to %USERPROFILE%\\.simpler-ai\\crash.log\n";
+#endif
+    rc = 1;
+  } catch (...) {
+    const char msg[] = "\n[simpler] Fatal error: unknown unhandled exception\n";
+    std::cerr << msg;
+#ifdef _WIN32
+    write_crash_log_win32(msg, sizeof(msg) - 1);
+    std::cerr << "[simpler] Crash details saved to %USERPROFILE%\\.simpler-ai\\crash.log\n";
+#endif
+    rc = 1;
+  }
+#ifdef _WIN32
+  if (own_console && rc != 0) {
+    wait_before_close();
+  }
+#endif
+  return rc;
 }

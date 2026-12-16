@@ -2,6 +2,13 @@
 
 All notable changes to **Simpler AI** are documented here.
 
+## [0.1.1] - 2026-12-16
+
+### Fixed
+- **Windows double-click launch:** Double-clicking `simpler.exe` from Explorer (or a browser download bar) previously printed CLI usage and exited immediately, making the console window flash and close. When launched in its own console with no arguments, `simpler.exe` now starts the server, opens the embedded **Web Studio** (`http://127.0.0.1:11434/ui`) in your default browser, and stays open until you press `Ctrl+C` or close the window (running `simpler.exe` from PowerShell/`cmd` with no arguments still prints usage and exits immediately).
+- **Windows console shutdown & crash reporting:** Added `SetConsoleCtrlHandler` for clean shutdown when closing the window (`X`), clear port-in-use guidance (e.g. if Ollama is already using port `11434`), a top-level exception handler + Win32 `SetUnhandledExceptionFilter` that logs fatal crashes to `%USERPROFILE%\.simpler-ai\crash.log`, and an `Enter`-to-close pause on errors when launched outside a terminal.
+- **Windows compatibility & static linking:** Compiled `simpler.exe` with baseline `-march=x86-64 -mtune=generic` (works on older CPUs without AVX/AVX2) and explicit static `libgcc`/`libstdc++`/`libwinpthread` linking, dropped the mutually exclusive `CREATE_NO_WINDOW` flag alongside `DETACHED_PROCESS`, checked `/health` JSON body in `daemon_alive`, updated the Windows `simpler info` backend hint to `.\install-backend.ps1`, and added `scripts/check_pe.py` plus a stock-`PATH` smoke test in CI and Release workflows.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added

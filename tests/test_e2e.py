@@ -155,7 +155,7 @@ def main():
 
         try:
             # 1. Version, info, aliases.
-            assert "simpler 0.1.0" in run_cli(bin_path, ["--version"], env).stdout
+            assert "simpler 0.1.1" in run_cli(bin_path, ["--version"], env).stdout
             info = json.loads(run_cli(bin_path, ["info", "--json"], env).stdout)
             assert info["hardware"]["ram_total_bytes"] > 0
             assert "llama3.2:3b" in run_cli(bin_path, ["aliases"], env).stdout

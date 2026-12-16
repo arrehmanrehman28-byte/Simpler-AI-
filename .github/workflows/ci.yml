@@ -96,18 +96,39 @@ jobs:
       - name: Build standalone simpler.exe
         shell: msys2 {0}
         run: |
-          make -j4 CXX=g++ PYTHON=python3 CXXFLAGS="-O2 -Wall -Wextra -Wpedantic" LDFLAGS="-static -pthread -lws2_32 -lpsapi -lshell32" all
+          make -j4 CXX=g++ PYTHON=python3 \
+            CXXFLAGS="-O2 -march=x86-64 -mtune=generic -Wall -Wextra -Wpedantic" \
+            LDFLAGS="-static -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -lpsapi -lshell32" all
           strip simpler.exe
 
       - name: Run unit tests
         shell: msys2 {0}
-        run: make CXX=g++ PYTHON=python3 LDFLAGS="-static -pthread -lws2_32 -lpsapi -lshell32" test-unit
+        run: make CXX=g++ PYTHON=python3 LDFLAGS="-static -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -lpsapi -lshell32" test-unit
+
+      - name: Verify PE imports and stock-PATH startup
+        shell: pwsh
+        run: |
+          $out = python scripts/check_pe.py .\simpler.exe 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $flat = ($out -replace "`r?`n", " | ")
+            Write-Host "::error::$flat"
+            exit 1
+          }
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            .\simpler.exe | Out-Null; if ($LASTEXITCODE -ne 0) { throw "bare simpler.exe exited $LASTEXITCODE" }
+            .\simpler.exe --version; if ($LASTEXITCODE -ne 0) { throw "--version exited $LASTEXITCODE" }
+            .\simpler.exe info --config config.example.yaml; if ($LASTEXITCODE -ne 0) { throw "info exited $LASTEXITCODE" }
+            .\simpler.exe aliases | Out-Null; if ($LASTEXITCODE -ne 0) { throw "aliases exited $LASTEXITCODE" }
+          } finally {
+            $env:PATH = $origPath
+          }
 
       - name: Run E2E tests (native Windows Python)
         shell: pwsh
-        run: |
-          .\simpler.exe info --config config.example.yaml
-          python tests/test_e2e.py .\simpler.exe
+        run: python tests/test_e2e.py .\simpler.exe
 
       - name: Upload simpler.exe artifact
         uses: actions/upload-artifact@v4

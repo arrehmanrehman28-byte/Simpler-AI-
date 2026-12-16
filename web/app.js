@@ -684,7 +684,7 @@
     try {
       const data = await api("GET", "/api/system");
       state.system = data;
-      $("versionBadge").textContent = `v${data.version || "0.1.0"}`;
+      $("versionBadge").textContent = `v${data.version || "0.1.1"}`;
       const hw = data.hardware || {};
       const cfg = data.config || {};
 
