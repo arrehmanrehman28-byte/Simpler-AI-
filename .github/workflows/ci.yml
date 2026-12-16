@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unix:
+    name: ${{ matrix.os }} (${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cxx: g++
+            asan: true
+            artifact: simpler-linux-x86_64
+          - os: ubuntu-latest
+            cxx: clang++
+            asan: false
+          - os: macos-latest
+            cxx: clang++
+            asan: false
+            artifact: simpler-macos-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check scripts and Web Studio JS syntax
+        run: |
+          bash -n scripts/install-backend.sh
+          if command -v node >/dev/null 2>&1; then
+            node --check web/app.js
+          fi
+
+      - name: Build release binary
+        run: make -j4 CXX=${{ matrix.cxx }}
+
+      - name: Run unit tests
+        run: make CXX=${{ matrix.cxx }} test-unit
+
+      - name: Run E2E tests
+        run: |
+          if ! make CXX=${{ matrix.cxx }} test-e2e > /tmp/e2e.log 2>&1; then
+            cat /tmp/e2e.log
+            python3 -c 's=open("/tmp/e2e.log").read()[-1200:].replace("%","%25").replace("\r","").replace("\n"," | "); print("::error::"+s)'
+            exit 1
+          fi
+          cat /tmp/e2e.log
+
+      - name: Verify config.example.yaml
+        run: ./simpler info --config config.example.yaml
+
+      - name: Upload release binary artifact
+        if: matrix.artifact != ''
+        run: |
+          strip simpler
+          cp simpler ${{ matrix.artifact }}
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.artifact != ''
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+      - name: Run ASan + UBSan suite
+        if: matrix.asan
+        run: |
+          make clean
+          make -j4 CXX=${{ matrix.cxx }} \
+            CXXFLAGS="-O1 -g -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-pthread -fsanitize=address,undefined" test
+
+  build-windows:
+    name: windows-latest (simpler.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            make
+
+      - name: Build standalone simpler.exe
+        shell: msys2 {0}
+        run: |
+          make -j4 CXX=g++ PYTHON=python3 \
+            CXXFLAGS="-O2 -march=x86-64 -mtune=generic -Wall -Wextra -Wpedantic" \
+            LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32 -luser32" all
+          strip simpler.exe
+
+      - name: Run unit tests
+        shell: msys2 {0}
+        run: make CXX=g++ PYTHON=python3 LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32 -luser32" test-unit
+
+      - name: Verify PE imports and stock-PATH startup
+        shell: pwsh
+        run: |
+          $out = python scripts/check_pe.py .\simpler.exe 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $flat = ($out -replace "`r?`n", " | ")
+            Write-Host "::error::$flat"
+            exit 1
+          }
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            .\simpler.exe | Out-Null; if ($LASTEXITCODE -ne 0) { throw "bare simpler.exe exited $LASTEXITCODE" }
+            .\simpler.exe --version; if ($LASTEXITCODE -ne 0) { throw "--version exited $LASTEXITCODE" }
+            .\simpler.exe info --config config.example.yaml; if ($LASTEXITCODE -ne 0) { throw "info exited $LASTEXITCODE" }
+            .\simpler.exe aliases | Out-Null; if ($LASTEXITCODE -ne 0) { throw "aliases exited $LASTEXITCODE" }
+          } finally {
+            $env:PATH = $origPath
+          }
+
+      - name: Run E2E tests (native Windows Python)
+        shell: pwsh
+        run: python tests/test_e2e.py .\simpler.exe
+
+      - name: Upload simpler.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpler-windows-x86_64
+          path: simpler.exe

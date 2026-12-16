@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish/update release assets for (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-unix:
+    name: Build ${{ matrix.os }} (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cxx: g++
+            asset: simpler-linux-x86_64
+          - os: macos-latest
+            cxx: clang++
+            asset: simpler-macos-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Build and test
+        run: |
+          make -j4 CXX=${{ matrix.cxx }}
+          make CXX=${{ matrix.cxx }} test
+          strip simpler
+          cp simpler ${{ matrix.asset }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  build-windows:
+    name: Build windows-latest (simpler.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            make
+
+      - name: Build standalone simpler.exe and run unit tests
+        shell: msys2 {0}
+        run: |
+          make -j4 CXX=g++ PYTHON=python3 \
+            CXXFLAGS="-O2 -march=x86-64 -mtune=generic -Wall -Wextra -Wpedantic" \
+            LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32 -luser32" all
+          strip simpler.exe
+          make CXX=g++ PYTHON=python3 LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32 -luser32" test-unit
+
+      - name: Verify PE imports, stock-PATH startup, and E2E tests
+        shell: pwsh
+        run: |
+          $out = python scripts/check_pe.py .\simpler.exe 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $flat = ($out -replace "`r?`n", " | ")
+            Write-Host "::error::$flat"
+            exit 1
+          }
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            .\simpler.exe | Out-Null; if ($LASTEXITCODE -ne 0) { throw "bare simpler.exe exited $LASTEXITCODE" }
+            .\simpler.exe --version; if ($LASTEXITCODE -ne 0) { throw "--version exited $LASTEXITCODE" }
+            .\simpler.exe info --config config.example.yaml; if ($LASTEXITCODE -ne 0) { throw "info exited $LASTEXITCODE" }
+          } finally {
+            $env:PATH = $origPath
+          }
+          python tests/test_e2e.py .\simpler.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-simpler-windows-x86_64
+          path: simpler.exe
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-unix, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Package helper scripts and SHA-256 checksums
+        run: |
+          cp scripts/install-backend.ps1 dist/install-backend.ps1
+          cp scripts/install-backend.sh dist/install-backend.sh
+          chmod +x dist/simpler-linux-x86_64 dist/simpler-macos-arm64 dist/install-backend.sh
+          (
+            cd dist
+            sha256sum \
+              simpler.exe \
+              simpler-linux-x86_64 \
+              simpler-macos-arm64 \
+              install-backend.ps1 \
+              install-backend.sh > SHA256SUMS.txt
+          )
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Build release notes
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("v")
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8") if pathlib.Path("CHANGELOG.md").exists() else ""
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog, re.M | re.S)
+          header = (
+              f"### Quick Download\n\n"
+              f"- **Windows (x64):** Download `simpler.exe` (standalone, no extra DLLs required) and double-click it to launch Web Studio in your browser "
+              f"(or run `.\\simpler.exe ui` / `.\\simpler.exe --help` in PowerShell). To load local models, download `install-backend.ps1` and run `.\\install-backend.ps1` (add `-Vulkan` for GPU).\n"
+              f"- **Linux (x64):** Download `simpler-linux-x86_64`, run `chmod +x simpler-linux-x86_64 && ./install-backend.sh`, "
+              f"then `./simpler-linux-x86_64 ui`.\n"
+              f"- **macOS (Apple Silicon):** Download `simpler-macos-arm64`, install `brew install llama.cpp`, "
+              f"then `chmod +x simpler-macos-arm64 && ./simpler-macos-arm64 ui`.\n"
+              f"- **Checksums:** Verify downloads against `SHA256SUMS.txt`.\n"
+          )
+          body = m.group(1).strip() if m else f"Release `{tag}` of Simpler AI."
+          pathlib.Path("/tmp/release-notes.md").write_text(header + "\n---\n\n" + body + "\n", encoding="utf-8")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "Simpler AI $TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "Simpler AI $TAG" \
+              --notes-file /tmp/release-notes.md \
+              --latest
+          fi

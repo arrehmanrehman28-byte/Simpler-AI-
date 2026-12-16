@@ -1,0 +1,69 @@
+# Simpler AI configuration file
+# Copy to ~/.simpler-ai/config.yaml (or pass --config / set SIMPLER_CONFIG).
+# Environment variables (SIMPLER_*) and CLI flags override values here.
+
+server:
+  host: 127.0.0.1
+  port: 11434
+  # Serve the built-in lightweight Web Studio at / and /ui (override with --no-webui).
+  webui: true
+  # Optional incoming API key. Leave empty to keep local API routes unauthenticated.
+  # Clients send Authorization: Bearer <key> or X-API-Key: <key>.
+  api_key: ""
+  # Enable local PC-controller API actions (mutating actions still require confirmation).
+  pc_control: true
+
+memory:
+  # Hard RAM ceiling for model weights + KV cache + compute buffers + overhead.
+  # Accepts K/M/G/T (binary 1024 units, e.g. 6GB, 4096MB) or "auto".
+  max_ram: auto
+  # Optional GPU VRAM ceiling (binary units) or "auto".
+  max_vram: auto
+  # Host RAM kept free for the OS when max_ram is "auto".
+  os_reserve: 1GB
+  # GPU VRAM kept free for display/driver contexts when max_vram is "auto".
+  vram_reserve: 384MB
+  # Auto-unload idle models after this duration (e.g. 5m, 300s, 1h, or "never").
+  keep_alive: 5m
+  # When true, refuse loads that exceed max_ram and unload if live RSS stays over cap.
+  # Set to false (or pass --allow-mmap-overflow) to allow mmap demand-paging from disk.
+  strict_ram: true
+  # Keep mmap enabled for fast startup and OS-reclaimable weight pages.
+  mmap: true
+  # Avoid mlock by default so the OS never freezes under sudden memory pressure.
+  mlock: false
+
+inference:
+  # Path to llama-server binary, or leave empty to auto-detect on PATH / ~/.simpler-ai/bin.
+  backend_path: ""
+  # Context window size, or 0 / "auto" to maximize safely inside max_ram.
+  ctx_size: 0
+  # Upper bound for automatic context sizing (explicit --ctx can exceed this).
+  max_auto_ctx: 32768
+  # Minimum context window before rejecting a load (or shrinking via KV quantization).
+  min_ctx: 2048
+  # KV-cache quantization: auto | f16 | bf16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0 | f32
+  # "auto" prefers f16 for quality and steps down to q8_0 / q4_0 when RAM is tight.
+  kv_cache_k: auto
+  kv_cache_v: auto
+  # Flash Attention: auto | on | off (required for quantized V cache in llama.cpp).
+  flash_attn: auto
+  # GPU layer offload count, or -1 / "auto" to maximize inside VRAM budget (0 = CPU only).
+  gpu_layers: -1
+  # CPU inference threads, or 0 / "auto" to match physical CPU cores.
+  threads: 0
+  # Concurrent inference slots (1 gives 100% of n_ctx to the active prompt).
+  parallel: 1
+  # Prompt-processing batch size, or 0 / "auto".
+  batch_size: 0
+  # Optional extra flags passed verbatim to llama-server.
+  extra_args: []
+
+models:
+  # Override where GGUF files and manifest.json are stored.
+  dir: ~/.simpler-ai/models
+
+# Optional custom aliases (merged with built-in shortcuts; run `simpler aliases`).
+aliases:
+  # fast: hf:bartowski/SmolLM2-1.7B-Instruct-GGUF:Q4_K_M
+  # coder: qwen2.5-coder:7b

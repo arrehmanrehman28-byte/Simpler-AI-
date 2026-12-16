@@ -1,0 +1,15 @@
+build/
+build-win/
+/simpler
+/simpler.exe
+*.exe
+*.o
+*.d
+*.gguf
+*.part
+*.log
+*.pid
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store

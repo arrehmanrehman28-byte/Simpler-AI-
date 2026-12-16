@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simpler AI — Local Model Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div id="sidebarBackdrop" class="backdrop" hidden></div>
+
+    <!-- Left Navigation Rail -->
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="brand-row">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" class="mark-bg"/>
+            <rect x="6" y="7" width="20" height="4.5" rx="1.5" class="mark-accent"/>
+            <rect x="6" y="13.75" width="14" height="4.5" rx="1.5" class="mark-primary"/>
+            <rect x="22" y="13.75" width="4" height="4.5" rx="1.5" class="mark-accent-soft"/>
+            <rect x="6" y="20.5" width="9" height="4.5" rx="1.5" class="mark-muted"/>
+            <rect x="17" y="20.5" width="9" height="4.5" rx="1.5" class="mark-faint"/>
+          </svg>
+          <span class="brand-name">Simpler AI</span>
+        </div>
+        <span id="versionBadge" class="version-pill">v0.2.0</span>
+      </div>
+
+      <button id="newChatBtn" class="btn btn-primary new-chat-btn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        New chat
+      </button>
+
+      <nav class="nav-list" role="tablist" aria-label="Workspace views">
+        <button class="nav-item active" data-view="chat" role="tab" aria-selected="true" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat</span>
+        </button>
+        <button class="nav-item" data-view="models" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          <span>Models</span>
+          <span id="modelsCountPill" class="nav-pill">0</span>
+        </button>
+        <button class="nav-item" data-view="memory" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span>Memory &amp; System</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">Recent chats</div>
+        <div id="chatList" class="chat-list" role="list"></div>
+      </div>
+
+      <!-- Live Memory Telemetry Widget -->
+      <div class="telemetry-card" aria-live="polite">
+        <div class="telemetry-head">
+          <div class="telemetry-status">
+            <span id="statusDot" class="status-dot idle" aria-hidden="true"></span>
+            <span id="statusModel" class="telemetry-title">Idle</span>
+          </div>
+          <button id="quickUnloadBtn" class="btn-link danger" type="button" hidden>Unload</button>
+        </div>
+        <div id="statusSub" class="telemetry-sub">No model loaded in RAM</div>
+        <div class="meter-track" aria-hidden="true">
+          <div id="statusMeter" class="meter-fill" style="width: 0%"></div>
+        </div>
+        <div class="telemetry-meta">
+          <span id="statusRam" class="mono">0 B</span>
+          <span id="statusMeta" class="mono">—</span>
+        </div>
+        <div id="previewTag" class="preview-tag" hidden>Mock preview backend</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+
+          <div id="chatTopControls" class="model-bar">
+            <label for="modelSelect" class="sr-only">Active model</label>
+            <select id="modelSelect" class="model-select" aria-label="Select model">
+              <option value="">No models installed</option>
+            </select>
+            <button id="topLoadBtn" class="btn btn-subtle btn-sm" type="button" hidden>Load</button>
+            <span id="topPlanBadge" class="plan-pill mono" hidden></span>
+          </div>
+
+          <h1 id="viewTitle" class="view-title" hidden>Models</h1>
+        </div>
+
+        <div class="topbar-right">
+          <button id="controlsToggleBtn" class="btn btn-ghost btn-sm" type="button" aria-expanded="false" aria-controls="controlsDrawer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span class="hide-sm">Controls</span>
+          </button>
+          <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle theme">
+            <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: CHAT -->
+      <section id="viewChat" class="view view-chat active" aria-label="Chat">
+        <div class="chat-body">
+          <div id="messagesScroll" class="messages-scroll">
+            <div id="emptyState" class="empty-state">
+              <svg class="empty-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <rect width="32" height="32" rx="8" class="mark-bg"/>
+                <rect x="6" y="7" width="20" height="4.5" rx="1.5" class="mark-accent"/>
+                <rect x="6" y="13.75" width="14" height="4.5" rx="1.5" class="mark-primary"/>
+                <rect x="22" y="13.75" width="4" height="4.5" rx="1.5" class="mark-accent-soft"/>
+                <rect x="6" y="20.5" width="9" height="4.5" rx="1.5" class="mark-muted"/>
+                <rect x="17" y="20.5" width="9" height="4.5" rx="1.5" class="mark-faint"/>
+              </svg>
+              <h2>Run locally. Stay within budget.</h2>
+              <p id="emptySubtitle">Private local inference with automatic context sizing, KV-cache quantization, and idle unloading.</p>
+              <div id="emptyNoModels" class="empty-cta" hidden>
+                <button id="goModelsBtn" class="btn btn-primary" type="button">Pull your first model</button>
+              </div>
+              <div id="starterPrompts" class="starter-grid">
+                <button class="starter-chip" type="button" data-prompt="Explain how memory-mapped (mmap) model loading prevents out-of-memory freezes in three concise bullets.">
+                  <span class="starter-title">How mmap works</span>
+                  <span class="starter-desc">Prevent OOM freezes on limited RAM</span>
+                </button>
+                <button class="starter-chip" type="button" data-prompt="Compare f16, q8_0, and q4_0 KV-cache quantization in a compact Markdown table covering memory savings and quality trade-offs.">
+                  <span class="starter-title">KV-cache trade-offs</span>
+                  <span class="starter-desc">Compare f16, q8_0, and q4_0</span>
+                </button>
+                <button class="starter-chip" type="button" data-prompt="Write a minimal Python snippet that streams a chat completion from http://127.0.0.1:11434/v1/chat/completions using only the standard library.">
+                  <span class="starter-title">Stream via Python</span>
+                  <span class="starter-desc">Call the local OpenAI-compatible API</span>
+                </button>
+              </div>
+            </div>
+            <div id="messagesList" class="messages-list" hidden></div>
+          </div>
+
+          <div class="composer-wrap">
+            <form id="composerForm" class="composer" novalidate>
+              <label for="promptInput" class="sr-only">Message</label>
+              <textarea id="promptInput" rows="1" placeholder="Ask anything locally…" autocomplete="off"></textarea>
+              <div class="composer-actions">
+                <span id="composerHint" class="composer-hint">Enter to send · Shift+Enter for newline</span>
+                <div class="composer-btns">
+                  <button id="stopGenBtn" class="btn btn-danger btn-sm" type="button" hidden>
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                    Stop
+                  </button>
+                  <button id="sendBtn" class="btn btn-primary btn-sm" type="submit" aria-label="Send message">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                    Send
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Collapsible Right Controls Drawer -->
+        <aside id="controlsDrawer" class="controls-drawer" aria-label="Inference controls" hidden>
+          <div class="drawer-head">
+            <h3>Inference controls</h3>
+            <button id="closeControlsBtn" class="icon-btn" type="button" aria-label="Close controls">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <div class="drawer-body">
+            <div class="drawer-group">
+              <div class="group-title">Sampling</div>
+              <label class="field">
+                <span>System prompt</span>
+                <textarea id="ctrlSystem" rows="3" placeholder="Optional instructions for this chat…"></textarea>
+              </label>
+              <label class="field">
+                <span class="field-row">Temperature <span id="ctrlTempVal" class="mono muted">auto</span></span>
+                <div class="range-row">
+                  <input id="ctrlTemp" type="range" min="0" max="2" step="0.05" value="0.7">
+                  <button id="ctrlTempReset" class="btn-link" type="button">Auto</button>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-row">Top-P <span id="ctrlTopPVal" class="mono muted">auto</span></span>
+                <div class="range-row">
+                  <input id="ctrlTopP" type="range" min="0.05" max="1" step="0.05" value="0.9">
+                  <button id="ctrlTopPReset" class="btn-link" type="button">Auto</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="drawer-group">
+              <div class="group-title">Runtime limits</div>
+              <label class="field">
+                <span>Max RAM</span>
+                <input id="ctrlMaxRam" type="text" placeholder="auto (e.g. 6GB)">
+              </label>
+              <div class="field-grid-2">
+                <label class="field">
+                  <span>KV cache</span>
+                  <select id="ctrlKv">
+                    <option value="auto">Auto</option>
+                    <option value="f16">f16 (lossless)</option>
+                    <option value="q8_0">q8_0</option>
+                    <option value="q4_0">q4_0</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Flash Attn</span>
+                  <select id="ctrlFa">
+                    <option value="auto">Auto</option>
+                    <option value="on">On</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>Idle auto-unload</span>
+                <select id="ctrlKeepAlive">
+                  <option value="1m">1 minute</option>
+                  <option value="5m" selected>5 minutes</option>
+                  <option value="15m">15 minutes</option>
+                  <option value="1h">1 hour</option>
+                  <option value="never">Never</option>
+                </select>
+              </label>
+              <label class="toggle-row">
+                <input id="ctrlStrictRam" type="checkbox" checked>
+                <span>Strict RAM enforcement</span>
+              </label>
+              <button id="ctrlApplyBtn" class="btn btn-primary btn-block" type="button">Apply &amp; reload model</button>
+            </div>
+
+            <div id="ctrlActivePlan" class="drawer-group" hidden>
+              <div class="group-title">Active load plan</div>
+              <dl id="ctrlPlanKv" class="kv-list"></dl>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- VIEW 2: MODELS -->
+      <section id="viewModels" class="view view-scroll" aria-label="Models" hidden>
+        <div class="page-wrap">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Pull a model</h2>
+                <p class="muted">Download GGUF weights from Hugging Face using a short alias, <code class="mono">hf:org/repo[:quant]</code>, or direct URL. Supports automatic resume.</p>
+              </div>
+            </div>
+            <form id="pullForm" class="pull-form">
+              <input id="pullSpec" type="text" placeholder="llama3.2:3b or hf:bartowski/Qwen_Qwen3-4B-GGUF:Q4_K_M" required>
+              <input id="pullName" type="text" placeholder="Custom alias (optional)" class="pull-name-input">
+              <button id="pullSubmitBtn" class="btn btn-primary" type="submit">Pull model</button>
+            </form>
+            <div id="pullBanner" class="pull-banner" hidden>
+              <div class="pull-banner-row">
+                <span id="pullBannerTitle" class="pull-banner-title">Pulling…</span>
+                <span id="pullBannerMeta" class="mono muted"></span>
+              </div>
+              <div class="meter-track">
+                <div id="pullMeter" class="meter-fill indeterminate"></div>
+              </div>
+              <div id="pullBannerMsg" class="pull-banner-msg muted"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Installed models</h2>
+                <p id="installedSummary" class="muted">Stored in ~/.simpler-ai/models</p>
+              </div>
+              <button id="refreshModelsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="installedEmpty" class="empty-inline muted" hidden>
+              No models installed yet. Choose one from the curated catalog below or pull any GGUF URL above.
+            </div>
+            <div id="installedTableWrap" class="table-wrap" hidden>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Arch</th>
+                    <th>Quant</th>
+                    <th>Size</th>
+                    <th>Context</th>
+                    <th>Template</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="installedTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Verified Hugging Face catalog</h2>
+                <p class="muted">Curated Q4_K_M GGUF weights plus any custom aliases from <code class="mono">config.yaml</code>.</p>
+              </div>
+              <input id="aliasSearch" type="search" class="search-input" placeholder="Filter models…" aria-label="Filter catalog">
+            </div>
+            <div id="aliasGrid" class="alias-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: MEMORY & SYSTEM -->
+      <section id="viewMemory" class="view view-scroll" aria-label="Memory and System" hidden>
+        <div class="page-wrap">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>RAM &amp; context optimizer</h2>
+                <p class="muted">Simulate exact GGUF memory allocation before loading. Uses true <code class="mono">ggml</code> block sizes for KV-cache math.</p>
+              </div>
+              <div class="btn-row">
+                <button id="planCopyCliBtn" class="btn btn-ghost btn-sm" type="button">Copy CLI</button>
+                <button id="planLoadBtn" class="btn btn-primary btn-sm" type="button" disabled>Apply &amp; load</button>
+              </div>
+            </div>
+
+            <div class="planner-grid">
+              <div class="planner-controls">
+                <label class="field">
+                  <span>Model</span>
+                  <select id="planModel"></select>
+                </label>
+                <label class="field">
+                  <span class="field-row">Max RAM budget <span id="planRamReadout" class="mono muted">auto</span></span>
+                  <input id="planRamSlider" type="range" min="0.5" max="16" step="0.25" value="4">
+                  <input id="planRamInput" type="text" placeholder="auto (e.g. 6GB)">
+                </label>
+                <div class="field-grid-2">
+                  <label class="field">
+                    <span>KV cache</span>
+                    <select id="planKv">
+                      <option value="auto">Auto (quality-first)</option>
+                      <option value="f16">f16 (2.0 B/el)</option>
+                      <option value="q8_0">q8_0 (1.06 B/el)</option>
+                      <option value="q4_0">q4_0 (0.56 B/el)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Flash Attention</span>
+                    <select id="planFa">
+                      <option value="auto">Auto</option>
+                      <option value="on">On</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="field-grid-2">
+                  <label class="field">
+                    <span>Context window</span>
+                    <select id="planCtx">
+                      <option value="0">Auto (maximize)</option>
+                      <option value="2048">2,048</option>
+                      <option value="4096">4,096</option>
+                      <option value="8192">8,192</option>
+                      <option value="16384">16,384</option>
+                      <option value="32768">32,768</option>
+                      <option value="65536">65,536</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>GPU layers</span>
+                    <input id="planNgl" type="text" value="auto" placeholder="auto or 0">
+                  </label>
+                </div>
+                <div class="field-grid-2">
+                  <label class="toggle-row">
+                    <input id="planStrict" type="checkbox" checked>
+                    <span>Strict RAM</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="planMmap" type="checkbox" checked>
+                    <span>Use mmap</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="planner-output">
+                <div id="planEmpty" class="empty-inline muted">Select or install a model to simulate its memory plan.</div>
+                <div id="planResult" hidden>
+                  <div class="kpi-grid">
+                    <div class="kpi">
+                      <span class="kpi-label">Context window</span>
+                      <span id="kpiCtx" class="kpi-value mono">—</span>
+                      <span id="kpiCtxSub" class="kpi-sub muted">—</span>
+                    </div>
+                    <div class="kpi">
+                      <span class="kpi-label">GPU offload</span>
+                      <span id="kpiGpu" class="kpi-value mono">—</span>
+                      <span id="kpiGpuSub" class="kpi-sub muted">—</span>
+                    </div>
+                    <div class="kpi">
+                      <span class="kpi-label">KV cache</span>
+                      <span id="kpiKv" class="kpi-value mono">—</span>
+                      <span id="kpiKvSub" class="kpi-sub muted">—</span>
+                    </div>
+                    <div class="kpi">
+                      <span class="kpi-label">Est. RAM</span>
+                      <span id="kpiRam" class="kpi-value mono">—</span>
+                      <span id="kpiRamSub" class="kpi-sub muted">—</span>
+                    </div>
+                  </div>
+
+                  <div class="breakdown-block">
+                    <div class="breakdown-head">
+                      <span>Host RAM allocation</span>
+                      <span id="planRamFrac" class="mono muted"></span>
+                    </div>
+                    <div class="stacked-bar" id="planRamBar" role="img" aria-label="RAM allocation breakdown"></div>
+                    <div class="legend" id="planRamLegend"></div>
+                  </div>
+
+                  <div id="planVramBlock" class="breakdown-block" hidden>
+                    <div class="breakdown-head">
+                      <span id="planVramLabel">GPU VRAM allocation</span>
+                      <span id="planVramFrac" class="mono muted"></span>
+                    </div>
+                    <div class="meter-track lg">
+                      <div id="planVramFill" class="meter-fill accent-alt" style="width: 0%"></div>
+                    </div>
+                  </div>
+
+                  <div id="planSampling" class="plan-sampling muted"></div>
+                  <div id="planAlerts" class="alert-stack"></div>
+                </div>
+                <div id="planError" class="alert alert-error" hidden></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h2>Hardware &amp; runtime</h2>
+                <button id="refreshSysBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+              </div>
+              <dl id="hwList" class="kv-list"></dl>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Backend logs</h2>
+                <div class="btn-row">
+                  <button id="copyLogsBtn" class="btn btn-ghost btn-sm" type="button">Copy</button>
+                  <button id="refreshLogsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+                </div>
+              </div>
+              <pre id="logsPre" class="log-pane mono">No backend logs yet.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
