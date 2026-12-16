@@ -38,6 +38,9 @@ std::string format_duration_sec(int64_t sec);
 std::string default_home_dir();
 std::string expand_home(const std::string& path);
 bool ensure_dir(const std::string& path, std::string& err);
+bool is_readable_file(const std::string& path);
+void remove_file_quiet(const std::string& path);
+bool replace_file_atomic(const std::string& src, const std::string& dst, std::string& err);
 bool read_file_text(const std::string& path, std::string& out);
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& err);
 std::string tail_file(const std::string& path, size_t max_lines);
@@ -61,5 +64,21 @@ int run_command_capture(const std::vector<std::string>& argv,
 std::string find_executable(const std::string& name);
 uint16_t pick_free_loopback_port();
 std::string self_executable_path();
+
+#ifdef _WIN32
+// Quote argv per Microsoft CommandLineToArgvW rules (for CreateProcess without a shell).
+std::string win32_quote_cmdline(const std::vector<std::string>& argv);
+// Build final CreateProcess command line, wrapping .cmd/.bat scripts via cmd.exe /d /c.
+std::string win32_build_command_line(const std::vector<std::string>& argv);
+// Open/create a UTF-8/ANSI path as an inheritable Win32 HANDLE for child redirection.
+void* win32_open_inherit_file(const std::string& path, bool write, bool append);
+// Spawn a child inheriting ONLY the explicit (h_in, h_out, h_err) handles so parent
+// pipes (e.g. from subprocess capture) are never leaked into detached background processes.
+bool win32_spawn_process(const std::vector<std::string>& argv,
+                         void* h_in, void* h_out, void* h_err,
+                         unsigned long creation_flags,
+                         void*& out_process, void*& out_thread,
+                         unsigned long& out_pid, unsigned long& out_err);
+#endif
 
 } // namespace simpler

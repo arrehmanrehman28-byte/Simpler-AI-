@@ -9,6 +9,8 @@
 #include <thread>
 #include <vector>
 
+#include "simpler/platform.hpp"
+
 namespace simpler {
 
 struct HttpRequest {
@@ -30,7 +32,7 @@ struct HttpResponse {
 // Writer passed into HttpServer route handlers (single response per request).
 class HttpWriter {
 public:
-  explicit HttpWriter(int fd) : fd_(fd) {}
+  explicit HttpWriter(SocketFd fd) : fd_(fd) {}
 
   void send_json(int status, const std::string& json_body);
   void send_text(int status, const std::string& content_type, const std::string& body);
@@ -46,7 +48,7 @@ public:
   bool headers_sent() const { return sent_; }
 
 private:
-  int fd_;
+  SocketFd fd_;
   bool sent_ = false;
   bool chunked_ = false;
 
@@ -75,12 +77,12 @@ public:
   void stop();
 
 private:
-  int listen_fd_ = -1;
+  SocketFd listen_fd_ = kInvalidSocket;
   uint16_t bound_port_ = 0;
   std::atomic<bool> running_{false};
   std::atomic<int> active_workers_{0};
 
-  static void handle_client(int fd, std::string remote, const HttpHandler& handler);
+  static void handle_client(SocketFd fd, std::string remote, const HttpHandler& handler);
 };
 
 // Synchronous HTTP/1.1 client request (supports Content-Length, chunked, and EOF bodies).

@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  build-unix:
     name: ${{ matrix.os }} (${{ matrix.cxx }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -16,12 +16,14 @@ jobs:
           - os: ubuntu-latest
             cxx: g++
             asan: true
+            artifact: simpler-linux-x86_64
           - os: ubuntu-latest
             cxx: clang++
             asan: false
           - os: macos-latest
             cxx: clang++
             asan: false
+            artifact: simpler-macos-arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +44,18 @@ jobs:
       - name: Verify config.example.yaml
         run: ./simpler info --config config.example.yaml
 
+      - name: Upload release binary artifact
+        if: matrix.artifact != ''
+        run: |
+          strip simpler
+          cp simpler ${{ matrix.artifact }}
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.artifact != ''
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
       - name: Run ASan + UBSan suite
         if: matrix.asan
         run: |
@@ -49,3 +63,41 @@ jobs:
           make -j4 CXX=${{ matrix.cxx }} \
             CXXFLAGS="-O1 -g -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer" \
             LDFLAGS="-pthread -fsanitize=address,undefined" test
+
+  build-windows:
+    name: windows-latest (simpler.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            make
+
+      - name: Build standalone simpler.exe
+        shell: msys2 {0}
+        run: |
+          make -j4 CXX=g++ PYTHON=python3 CXXFLAGS="-O2 -Wall -Wextra -Wpedantic" LDFLAGS="-static -pthread -lws2_32 -lpsapi -lshell32" all
+          strip simpler.exe
+
+      - name: Run unit tests
+        shell: msys2 {0}
+        run: make CXX=g++ PYTHON=python3 LDFLAGS="-static -pthread -lws2_32 -lpsapi -lshell32" test-unit
+
+      - name: Run E2E tests (native Windows Python)
+        shell: pwsh
+        run: |
+          .\simpler.exe info --config config.example.yaml
+          python tests/test_e2e.py .\simpler.exe
+
+      - name: Upload simpler.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpler-windows-x86_64
+          path: simpler.exe

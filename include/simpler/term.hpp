@@ -5,14 +5,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <unistd.h>
+
+#include "simpler/platform.hpp"
 
 namespace simpler {
 namespace term {
 
 // Respect NO_COLOR (https://no-color.org), TERM=dumb, and non-TTY redirection.
 inline bool color_enabled(int fd = STDOUT_FILENO) {
-  if (!::isatty(fd)) return false;
+  if (!is_tty(fd)) return false;
   if (const char* nc = std::getenv("NO_COLOR"); nc && *nc) return false;
   if (const char* t = std::getenv("TERM"); t && std::strcmp(t, "dumb") == 0) return false;
   return true;

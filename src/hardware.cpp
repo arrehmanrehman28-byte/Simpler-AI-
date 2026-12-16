@@ -8,11 +8,25 @@
 #include <set>
 #include <sstream>
 #include <thread>
-#include <unistd.h>
+#include <vector>
 
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -89,7 +103,7 @@ void detect_nvidia(std::vector<GpuInfo>& gpus) {
   }
 }
 
-#ifndef __APPLE__
+#if !defined(__APPLE__) && !defined(_WIN32)
 bool read_uint64_file(const std::string& path, uint64_t& out) {
   std::string s;
   if (!read_file_text(path, s)) return false;
@@ -198,7 +212,42 @@ void detect_amd_sysfs(std::vector<GpuInfo>& gpus) {
 
 HardwareInfo detect_hardware() {
   HardwareInfo hw;
-#ifdef __APPLE__
+#ifdef _WIN32
+  MEMORYSTATUSEX ms{};
+  ms.dwLength = sizeof(ms);
+  if (::GlobalMemoryStatusEx(&ms)) {
+    hw.ram_total = static_cast<uint64_t>(ms.ullTotalPhys);
+    hw.ram_available = static_cast<uint64_t>(ms.ullAvailPhys);
+    if (ms.ullTotalPageFile > ms.ullTotalPhys) {
+      hw.swap_total = static_cast<uint64_t>(ms.ullTotalPageFile - ms.ullTotalPhys);
+    }
+    if (ms.ullAvailPageFile > ms.ullAvailPhys) {
+      hw.swap_free = static_cast<uint64_t>(ms.ullAvailPageFile - ms.ullAvailPhys);
+    }
+  }
+  DWORD len = 0;
+  ::GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+  if (len > 0) {
+    std::vector<uint8_t> buf(len);
+    if (::GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len)) {
+      int cores = 0;
+      DWORD off = 0;
+      while (off < len) {
+        auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
+        if (info->Relationship == RelationProcessorCore) ++cores;
+        if (info->Size == 0) break;
+        off += info->Size;
+      }
+      if (cores > 0) hw.cpu_cores = cores;
+    }
+  }
+  if (hw.cpu_cores <= 0) {
+    hw.cpu_cores = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+  }
+  detect_nvidia(hw.gpus);
+#elif defined(__APPLE__)
   uint64_t memsize = 0;
   size_t len = sizeof(memsize);
   if (::sysctlbyname("hw.memsize", &memsize, &len, nullptr, 0) == 0) {
@@ -241,6 +290,7 @@ HardwareInfo detect_hardware() {
   detect_nvidia(hw.gpus);
   detect_amd_sysfs(hw.gpus);
 #endif
+#ifndef _WIN32
   if (hw.ram_total == 0) {
     long pages = ::sysconf(_SC_PHYS_PAGES);
     long psize = ::sysconf(_SC_PAGESIZE);
@@ -249,6 +299,7 @@ HardwareInfo detect_hardware() {
       hw.ram_available = hw.ram_total / 2;
     }
   }
+#endif
   return hw;
 }
 

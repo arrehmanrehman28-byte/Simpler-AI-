@@ -8,8 +8,22 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -324,7 +338,8 @@ bool ModelRegistry::resolve_source(const std::string& spec,
 
 bool ModelRegistry::download_url(const std::string& url, const std::string& dest_part,
                                  bool quiet, std::string& err) const {
-  if (find_executable("curl").empty()) {
+  std::string curl_bin = find_executable("curl");
+  if (curl_bin.empty()) {
     err = "curl was not found on PATH; please install curl to pull models";
     return false;
   }
@@ -337,6 +352,81 @@ bool ModelRegistry::download_url(const std::string& url, const std::string& dest
   const char* hf_token = std::getenv("HF_TOKEN");
   bool use_token = (hf_token && *hf_token && lower.find("huggingface.co") != std::string::npos);
 
+  std::string cfg_line;
+  if (use_token) {
+    std::string safe_tok;
+    for (const char* p = hf_token; *p; ++p) {
+      if (*p != '"' && *p != '\\' && *p != '\r' && *p != '\n') safe_tok.push_back(*p);
+    }
+    cfg_line = "header = \"Authorization: Bearer " + safe_tok + "\"\n";
+  }
+
+  std::vector<std::string> argv = {
+      curl_bin, "-f", "-L", "-C", "-",
+      "--connect-timeout", "15",
+      "--retry", "3",
+      "--retry-delay", "2",
+      "-o", dest_part,
+  };
+  if (quiet) {
+    argv.push_back("-sS");
+  } else {
+    argv.push_back("--progress-bar");
+  }
+  if (use_token) {
+    // Read auth header from stdin so HF_TOKEN is never exposed in argv / process listings.
+    argv.push_back("-K");
+    argv.push_back("-");
+  }
+  argv.push_back("--");
+  argv.push_back(url);
+
+#ifdef _WIN32
+  HANDLE rd = nullptr, wr = nullptr;
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  if (use_token) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    if (!::CreatePipe(&rd, &wr, &sa, 0)) {
+      err = "failed to create pipe for HF_TOKEN";
+      return false;
+    }
+    ::SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = rd;
+    si.hStdOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+  }
+  PROCESS_INFORMATION pi{};
+  std::string cmd = win32_build_command_line(argv);
+  DWORD flags = quiet ? CREATE_NO_WINDOW : 0;
+  BOOL ok = ::CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, use_token ? TRUE : FALSE,
+                             flags, nullptr, nullptr, &si, &pi);
+  if (rd) ::CloseHandle(rd);
+  if (!ok) {
+    if (wr) ::CloseHandle(wr);
+    err = "CreateProcess failed while launching curl (error " + std::to_string(::GetLastError()) + ")";
+    return false;
+  }
+  ::CloseHandle(pi.hThread);
+  if (wr) {
+    DWORD written = 0;
+    ::WriteFile(wr, cfg_line.data(), static_cast<DWORD>(cfg_line.size()), &written, nullptr);
+    ::CloseHandle(wr);
+  }
+  ::WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  ::GetExitCodeProcess(pi.hProcess, &code);
+  ::CloseHandle(pi.hProcess);
+  if (code != 0) {
+    err = "curl download failed (exit code " + std::to_string(code) + ") for " + url +
+          " — partial file kept at " + dest_part + " for resume.";
+    return false;
+  }
+  return true;
+#else
   int cfg_pipe[2] = {-1, -1};
   if (use_token && ::pipe(cfg_pipe) != 0) {
     err = "failed to create pipe for HF_TOKEN";
@@ -355,40 +445,15 @@ bool ModelRegistry::download_url(const std::string& url, const std::string& dest
       ::dup2(cfg_pipe[0], STDIN_FILENO);
       ::close(cfg_pipe[0]);
     }
-    std::vector<std::string> argv = {
-        "curl", "-f", "-L", "-C", "-",
-        "--connect-timeout", "15",
-        "--retry", "3",
-        "--retry-delay", "2",
-        "-o", dest_part,
-    };
-    if (quiet) {
-      argv.push_back("-sS");
-    } else {
-      argv.push_back("--progress-bar");
-    }
-    if (use_token) {
-      // Read auth header from stdin so HF_TOKEN is never exposed in argv / `ps`.
-      argv.push_back("-K");
-      argv.push_back("-");
-    }
-    argv.push_back("--");
-    argv.push_back(url);
-
     std::vector<char*> cargs;
     for (auto& a : argv) cargs.push_back(a.data());
     cargs.push_back(nullptr);
-    ::execvp("curl", cargs.data());
+    ::execvp(curl_bin.c_str(), cargs.data());
     ::_exit(127);
   }
 
   if (use_token) {
     ::close(cfg_pipe[0]);
-    std::string safe_tok;
-    for (const char* p = hf_token; *p; ++p) {
-      if (*p != '"' && *p != '\\' && *p != '\r' && *p != '\n') safe_tok.push_back(*p);
-    }
-    std::string cfg_line = "header = \"Authorization: Bearer " + safe_tok + "\"\n";
     ssize_t ignored = ::write(cfg_pipe[1], cfg_line.data(), cfg_line.size());
     (void)ignored;
     ::close(cfg_pipe[1]);
@@ -407,6 +472,7 @@ bool ModelRegistry::download_url(const std::string& url, const std::string& dest
     return false;
   }
   return true;
+#endif
 }
 
 bool ModelRegistry::save_manifest(const std::vector<ModelEntry>& entries, std::string& err) const {
@@ -452,7 +518,7 @@ bool ModelRegistry::pull(const std::string& spec,
   GgufInfo info;
   std::string gerr;
   if (!read_gguf_info(part, info, gerr)) {
-    ::unlink(part.c_str());
+    remove_file_quiet(part);
     err = "downloaded file is not a valid GGUF model (" + gerr + ")";
     return false;
   }
@@ -460,18 +526,18 @@ bool ModelRegistry::pull(const std::string& spec,
   std::string digest;
   if (!quiet) std::cerr << "Verifying SHA-256...\n";
   if (!sha256_file(part, digest, err)) {
-    ::unlink(part.c_str());
+    remove_file_quiet(part);
     return false;
   }
   if (!expected_sha256.empty() && to_lower(digest) != to_lower(expected_sha256)) {
-    ::unlink(part.c_str());
+    remove_file_quiet(part);
     err = "SHA-256 mismatch: expected " + to_lower(expected_sha256) + ", got " + digest;
     return false;
   }
 
-  if (::rename(part.c_str(), dest.c_str()) != 0) {
-    err = "failed to finalize model file: " + std::string(std::strerror(errno));
-    ::unlink(part.c_str());
+  if (!replace_file_atomic(part, dest, err)) {
+    err = "failed to finalize model file: " + err;
+    remove_file_quiet(part);
     return false;
   }
 

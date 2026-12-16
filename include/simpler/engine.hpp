@@ -7,18 +7,18 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <sys/types.h>
 #include <thread>
 
 #include "simpler/config.hpp"
 #include "simpler/optimizer.hpp"
+#include "simpler/platform.hpp"
 
 namespace simpler {
 
 struct RunningModel {
   std::string name;
   std::string model_path;
-  pid_t pid = -1;
+  ProcessId pid = -1;
   uint16_t port = 0;
   LoadPlan plan;
   int64_t loaded_at_unix = 0;
@@ -37,7 +37,7 @@ class Engine;
 class ModelLease {
 public:
   ModelLease() = default;
-  ModelLease(Engine* engine, pid_t pid, uint16_t port, LoadPlan plan, std::string name);
+  ModelLease(Engine* engine, ProcessId pid, uint16_t port, LoadPlan plan, std::string name);
   ~ModelLease();
 
   ModelLease(ModelLease&& other) noexcept;
@@ -53,7 +53,7 @@ public:
 
 private:
   Engine* engine_ = nullptr;
-  pid_t pid_ = -1;
+  ProcessId pid_ = -1;
   uint16_t port_ = 0;
   LoadPlan plan_;
   std::string name_;
@@ -99,7 +99,7 @@ public:
   // Snapshot of the currently running model (with freshly sampled RSS).
   std::optional<RunningModel> status() const;
 
-  static uint64_t read_process_rss(pid_t pid);
+  static uint64_t read_process_rss(ProcessId pid);
 
 private:
   friend class ModelLease;
@@ -108,17 +108,26 @@ private:
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::optional<RunningModel> running_;
+#ifdef _WIN32
+  void* win_proc_ = nullptr;
+  void* win_job_ = nullptr;
+#endif
   bool loading_ = false;
   bool stopping_ = false;
   int over_budget_strikes_ = 0;
   std::thread watchdog_;
 
-  void release_lease(pid_t pid);
+  void release_lease(ProcessId pid);
   std::string stop_locked();
+  bool is_running_exited_locked() const;
   bool spawn_and_wait(const std::string& name,
                       const std::string& model_path,
                       const LoadPlan& plan,
                       RunningModel& out_running,
+#ifdef _WIN32
+                      void*& out_proc,
+                      void*& out_job,
+#endif
                       std::string& out_err);
   void watchdog_loop();
 };

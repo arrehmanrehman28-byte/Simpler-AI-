@@ -7,12 +7,27 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <iostream>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 namespace simpler {
 
@@ -41,7 +56,7 @@ Json RunningModel::to_json() const {
   return j;
 }
 
-ModelLease::ModelLease(Engine* engine, pid_t pid, uint16_t port, LoadPlan plan, std::string name)
+ModelLease::ModelLease(Engine* engine, ProcessId pid, uint16_t port, LoadPlan plan, std::string name)
     : engine_(engine), pid_(pid), port_(port), plan_(std::move(plan)), name_(std::move(name)) {}
 
 ModelLease::~ModelLease() {
@@ -74,9 +89,24 @@ void ModelLease::release() {
   }
 }
 
-uint64_t Engine::read_process_rss(pid_t pid) {
+uint64_t Engine::read_process_rss(ProcessId pid) {
   if (pid <= 0) return 0;
-#ifdef __APPLE__
+#ifdef _WIN32
+  HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE,
+                           static_cast<DWORD>(pid));
+  if (!h) {
+    h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+  }
+  if (!h) return 0;
+  PROCESS_MEMORY_COUNTERS pmc{};
+  pmc.cb = sizeof(pmc);
+  uint64_t rss = 0;
+  if (::GetProcessMemoryInfo(h, &pmc, sizeof(pmc))) {
+    rss = static_cast<uint64_t>(pmc.WorkingSetSize);
+  }
+  ::CloseHandle(h);
+  return rss;
+#elif defined(__APPLE__)
   std::string out;
   if (run_command_capture({"ps", "-o", "rss=", "-p", std::to_string(pid)}, out, 500) == 0) {
     unsigned long long kb = std::strtoull(trim(out).c_str(), nullptr, 10);
@@ -121,7 +151,7 @@ void Engine::shutdown() {
   stop_locked();
 }
 
-void Engine::release_lease(pid_t pid) {
+void Engine::release_lease(ProcessId pid) {
   std::lock_guard<std::mutex> lk(mu_);
   if (running_ && running_->pid == pid) {
     if (running_->active_requests > 0) --running_->active_requests;
@@ -130,32 +160,65 @@ void Engine::release_lease(pid_t pid) {
   }
 }
 
+bool Engine::is_running_exited_locked() const {
+  if (!running_) return true;
+#ifdef _WIN32
+  if (!win_proc_) return true;
+  return ::WaitForSingleObject(static_cast<HANDLE>(win_proc_), 0) == WAIT_OBJECT_0;
+#else
+  int st = 0;
+  return ::waitpid(static_cast<pid_t>(running_->pid), &st, WNOHANG) ==
+         static_cast<pid_t>(running_->pid);
+#endif
+}
+
 std::string Engine::stop_locked() {
   over_budget_strikes_ = 0;
   if (!running_) return "";
   std::string name = running_->name;
-  pid_t pid = running_->pid;
+  ProcessId pid = running_->pid;
   running_.reset();
+#ifdef _WIN32
+  HANDLE job = static_cast<HANDLE>(win_job_);
+  HANDLE proc = static_cast<HANDLE>(win_proc_);
+  win_job_ = nullptr;
+  win_proc_ = nullptr;
+  // Terminate the entire Job Object so llama-server and any child processes free RAM/VRAM immediately.
+  if (job) {
+    ::TerminateJobObject(job, 0);
+    ::CloseHandle(job);
+  } else if (proc) {
+    ::TerminateProcess(proc, 0);
+  }
+  if (proc) {
+    ::WaitForSingleObject(proc, 5000);
+    ::CloseHandle(proc);
+  }
+  (void)pid;
+  return name;
+#else
   if (pid <= 0) return name;
+  pid_t ppid = static_cast<pid_t>(pid);
 
   // Kill the entire process group so llama-server returns 100% of RAM & VRAM immediately.
-  ::kill(-pid, SIGTERM);
+  ::kill(-ppid, SIGTERM);
   bool exited = false;
   for (int i = 0; i < 50; ++i) {
     int st = 0;
-    pid_t r = ::waitpid(pid, &st, WNOHANG);
-    if (r == pid || (r < 0 && errno == ECHILD)) {
+    pid_t r = ::waitpid(ppid, &st, WNOHANG);
+    if (r == ppid || (r < 0 && errno == ECHILD)) {
       exited = true;
       break;
     }
-    ::usleep(100000);
+    sleep_ms(100);
   }
   if (!exited) {
-    ::kill(-pid, SIGKILL);
+    ::kill(-ppid, SIGKILL);
     int st = 0;
-    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    while (::waitpid(ppid, &st, 0) < 0 && errno == EINTR) {}
   }
   return name;
+#endif
 }
 
 std::string Engine::stop_model(const std::string& model_filter, bool force) {
@@ -188,11 +251,21 @@ bool Engine::spawn_and_wait(const std::string& name,
                             const std::string& model_path,
                             const LoadPlan& plan,
                             RunningModel& out_running,
+#ifdef _WIN32
+                            void*& out_proc,
+                            void*& out_job,
+#endif
                             std::string& out_err) {
   std::string backend = cfg_.resolve_backend();
   if (backend.empty()) {
+#ifdef _WIN32
+    out_err = "llama-server.exe backend not found. Run .\\scripts\\install-backend.ps1, "
+              "place llama-server.exe next to simpler.exe or in %USERPROFILE%\\.simpler-ai\\bin, "
+              "or set SIMPLER_BACKEND / inference.backend_path.";
+#else
     out_err = "llama-server backend not found. Install llama.cpp (e.g. `brew install llama.cpp` "
               "or `./scripts/install-backend.sh`) or set SIMPLER_BACKEND / inference.backend_path.";
+#endif
     return false;
   }
 
@@ -208,6 +281,97 @@ bool Engine::spawn_and_wait(const std::string& name,
   std::vector<std::string> args =
       plan.to_llama_args(model_path, "127.0.0.1", port, name, cfg_.extra_args);
 
+#ifdef _WIN32
+  out_proc = nullptr;
+  out_job = nullptr;
+  std::vector<std::string> argv;
+  argv.reserve(args.size() + 1);
+  argv.push_back(backend);
+  argv.insert(argv.end(), args.begin(), args.end());
+
+  HANDLE nul_in = static_cast<HANDLE>(win32_open_inherit_file("NUL", false, false));
+  HANDLE log_h = static_cast<HANDLE>(win32_open_inherit_file(log_path, true, false));
+
+  HANDLE job = ::CreateJobObjectA(nullptr, nullptr);
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    ::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+  }
+
+  void* proc_v = nullptr;
+  void* thread_v = nullptr;
+  unsigned long child_pid = 0, werr = 0;
+  bool ok = win32_spawn_process(argv, nul_in, log_h, log_h,
+                                CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                                proc_v, thread_v, child_pid, werr);
+  if (nul_in) ::CloseHandle(nul_in);
+  if (log_h) ::CloseHandle(log_h);
+  if (!ok) {
+    if (job) ::CloseHandle(job);
+    out_err = "CreateProcess failed while starting llama-server (error " +
+              std::to_string(werr) + ")";
+    return false;
+  }
+  HANDLE h_proc = static_cast<HANDLE>(proc_v);
+  HANDLE h_thread = static_cast<HANDLE>(thread_v);
+  if (job) ::AssignProcessToJobObject(job, h_proc);
+  ::ResumeThread(h_thread);
+  ::CloseHandle(h_thread);
+
+  auto kill_child = [&]() {
+    if (job) { ::TerminateJobObject(job, 1); ::CloseHandle(job); job = nullptr; }
+    else { ::TerminateProcess(h_proc, 1); }
+    ::WaitForSingleObject(h_proc, 3000);
+    ::CloseHandle(h_proc);
+  };
+
+  ProcessId pid = static_cast<ProcessId>(child_pid);
+  const int64_t deadline = monotonic_ms() + 120000;
+  while (monotonic_ms() < deadline) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (stopping_) {
+        kill_child();
+        out_err = "server is shutting down";
+        return false;
+      }
+    }
+    if (::WaitForSingleObject(h_proc, 0) == WAIT_OBJECT_0) {
+      DWORD code = 0;
+      ::GetExitCodeProcess(h_proc, &code);
+      if (job) ::CloseHandle(job);
+      ::CloseHandle(h_proc);
+      std::string tail = tail_file(log_path, 12);
+      out_err = "llama-server exited prematurely (code " + std::to_string(code) + ")";
+      if (!tail.empty()) out_err += ":\n" + tail;
+      return false;
+    }
+
+    HttpResponse resp = http_request("127.0.0.1", port, "GET", "/health", "", "application/json", 500);
+    if (resp.error.empty() && resp.status == 200) {
+      out_running.name = name;
+      out_running.model_path = model_path;
+      out_running.pid = pid;
+      out_running.port = port;
+      out_running.plan = plan;
+      out_running.loaded_at_unix = unix_now_sec();
+      out_running.last_used_unix = out_running.loaded_at_unix;
+      out_running.keep_alive_sec = plan.keep_alive_sec;
+      out_running.rss_bytes = read_process_rss(pid);
+      out_running.active_requests = 0;
+      out_running.log_path = log_path;
+      out_proc = static_cast<void*>(h_proc);
+      out_job = static_cast<void*>(job);
+      return true;
+    }
+    sleep_ms(100);
+  }
+
+  kill_child();
+  out_err = "timed out waiting for llama-server to become ready; see " + log_path;
+  return false;
+#else
   pid_t pid = ::fork();
   if (pid < 0) {
     out_err = "fork() failed while starting llama-server: " + std::string(std::strerror(errno));
@@ -264,18 +428,18 @@ bool Engine::spawn_and_wait(const std::string& name,
     if (resp.error.empty() && resp.status == 200) {
       out_running.name = name;
       out_running.model_path = model_path;
-      out_running.pid = pid;
+      out_running.pid = static_cast<ProcessId>(pid);
       out_running.port = port;
       out_running.plan = plan;
       out_running.loaded_at_unix = unix_now_sec();
       out_running.last_used_unix = out_running.loaded_at_unix;
       out_running.keep_alive_sec = plan.keep_alive_sec;
-      out_running.rss_bytes = read_process_rss(pid);
+      out_running.rss_bytes = read_process_rss(static_cast<ProcessId>(pid));
       out_running.active_requests = 0;
       out_running.log_path = log_path;
       return true;
     }
-    ::usleep(100000);
+    sleep_ms(100);
   }
 
   ::kill(-pid, SIGKILL);
@@ -283,6 +447,7 @@ bool Engine::spawn_and_wait(const std::string& name,
   ::waitpid(pid, &st, 0);
   out_err = "timed out waiting for llama-server to become ready; see " + log_path;
   return false;
+#endif
 }
 
 bool Engine::acquire(const std::string& name,
@@ -300,13 +465,15 @@ bool Engine::acquire(const std::string& name,
     return false;
   }
 
-  // Reap if child died unexpectedly.
-  if (running_) {
-    int st = 0;
-    if (::waitpid(running_->pid, &st, WNOHANG) == running_->pid) {
-      std::cerr << "[simpler] Detected exited backend for '" << running_->name << "'\n";
-      running_.reset();
-    }
+  // Reap if child died unexpectedly (do not kill an already-reaped PID).
+  if (running_ && is_running_exited_locked()) {
+    std::cerr << "[simpler] Detected exited backend for '" << running_->name << "'\n";
+#ifdef _WIN32
+    if (win_job_) { ::TerminateJobObject(static_cast<HANDLE>(win_job_), 0); ::CloseHandle(static_cast<HANDLE>(win_job_)); win_job_ = nullptr; }
+    if (win_proc_) { ::CloseHandle(static_cast<HANDLE>(win_proc_)); win_proc_ = nullptr; }
+#endif
+    running_.reset();
+    over_budget_strikes_ = 0;
   }
 
   if (running_ && running_->model_path == model_path &&
@@ -412,14 +579,27 @@ bool Engine::acquire(const std::string& name,
   }
 
   RunningModel started;
+#ifdef _WIN32
+  void* started_proc = nullptr;
+  void* started_job = nullptr;
+  bool ok = spawn_and_wait(name, model_path, plan, started, started_proc, started_job, out_err);
+#else
   bool ok = spawn_and_wait(name, model_path, plan, started, out_err);
+#endif
 
   lk.lock();
   if (!ok || stopping_) {
     if (ok && started.pid > 0) {
-      ::kill(-started.pid, SIGKILL);
+#ifdef _WIN32
+      if (started_job) { ::TerminateJobObject(static_cast<HANDLE>(started_job), 1); ::CloseHandle(static_cast<HANDLE>(started_job)); }
+      else if (started_proc) { ::TerminateProcess(static_cast<HANDLE>(started_proc), 1); }
+      if (started_proc) { ::WaitForSingleObject(static_cast<HANDLE>(started_proc), 3000); ::CloseHandle(static_cast<HANDLE>(started_proc)); }
+#else
+      pid_t ppid = static_cast<pid_t>(started.pid);
+      ::kill(-ppid, SIGKILL);
       int st = 0;
-      ::waitpid(started.pid, &st, 0);
+      ::waitpid(ppid, &st, 0);
+#endif
       out_err = "server is shutting down";
     }
     finish_loading();
@@ -429,6 +609,10 @@ bool Engine::acquire(const std::string& name,
 
   started.active_requests = 1;
   running_ = std::move(started);
+#ifdef _WIN32
+  win_proc_ = started_proc;
+  win_job_ = started_job;
+#endif
   over_budget_strikes_ = 0;
   out_lease = ModelLease(this, running_->pid, running_->port, running_->plan, running_->name);
   out_http_status = 200;
@@ -459,9 +643,12 @@ void Engine::watchdog_loop() {
     if (stopping_) break;
     if (!running_ || loading_) continue;
 
-    int st = 0;
-    if (::waitpid(running_->pid, &st, WNOHANG) == running_->pid) {
+    if (is_running_exited_locked()) {
       std::cerr << "[simpler] Backend process for '" << running_->name << "' exited unexpectedly\n";
+#ifdef _WIN32
+      if (win_job_) { ::TerminateJobObject(static_cast<HANDLE>(win_job_), 0); ::CloseHandle(static_cast<HANDLE>(win_job_)); win_job_ = nullptr; }
+      if (win_proc_) { ::CloseHandle(static_cast<HANDLE>(win_proc_)); win_proc_ = nullptr; }
+#endif
       running_.reset();
       over_budget_strikes_ = 0;
       continue;

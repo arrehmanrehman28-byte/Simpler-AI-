@@ -1,6 +1,7 @@
 #include "simpler/server.hpp"
 #include "simpler/gguf.hpp"
 #include "simpler/hardware.hpp"
+#include "simpler/platform.hpp"
 #include "simpler/util.hpp"
 #include "simpler/web_assets.hpp"
 
@@ -9,7 +10,6 @@
 #include <filesystem>
 #include <iostream>
 #include <thread>
-#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -39,7 +39,7 @@ bool ApiServer::run(std::string& err) {
   if (!http_.listen(cfg_.host, cfg_.port, err)) return false;
 
   std::string perr;
-  write_file_atomic(pid_file_, std::to_string(::getpid()) + "\n", perr);
+  write_file_atomic(pid_file_, std::to_string(current_pid()) + "\n", perr);
   engine_.start_watchdog();
 
   std::cerr << "[simpler] Simpler AI v" << kVersion
@@ -58,7 +58,7 @@ bool ApiServer::run(std::string& err) {
   http_.serve([this](const HttpRequest& req, HttpWriter& w) { route(req, w); });
 
   engine_.shutdown();
-  ::unlink(pid_file_.c_str());
+  remove_file_quiet(pid_file_);
   return true;
 }
 
@@ -133,7 +133,7 @@ void ApiServer::handle_health(HttpWriter& w) {
   Json j = Json::object();
   j["status"] = "ok";
   j["version"] = kVersion;
-  j["pid"] = static_cast<int64_t>(::getpid());
+  j["pid"] = static_cast<int64_t>(current_pid());
   if (auto st = engine_.status()) j["model"] = st->name;
   w.send_json(200, j.dump());
 }
@@ -426,7 +426,7 @@ void ApiServer::handle_stop(const HttpRequest& req, HttpWriter& w) {
 void ApiServer::handle_shutdown(HttpWriter& w) {
   w.send_json(200, R"({"status":"shutting_down"})");
   std::thread([this]() {
-    ::usleep(50000);
+    sleep_ms(50);
     stop();
   }).detach();
 }

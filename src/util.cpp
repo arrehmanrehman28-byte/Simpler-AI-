@@ -1,4 +1,5 @@
 #include "simpler/util.hpp"
+#include "simpler/platform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,23 +12,42 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#else
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
-#include <sstream>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -212,12 +232,49 @@ std::string format_duration_sec(int64_t sec) {
   return os.str();
 }
 
+void ensure_sockets_init() {
+#ifdef _WIN32
+  static std::once_flag once;
+  std::call_once(once, []() {
+    WSADATA wsa{};
+    ::WSAStartup(MAKEWORD(2, 2), &wsa);
+  });
+#endif
+}
+
+void init_platform() {
+  ensure_sockets_init();
+#ifdef _WIN32
+  ::SetConsoleOutputCP(CP_UTF8);
+  ::SetConsoleCP(CP_UTF8);
+  auto enable_vt = [](DWORD std_handle) {
+    HANDLE h = ::GetStdHandle(std_handle);
+    if (!h || h == INVALID_HANDLE_VALUE) return;
+    DWORD mode = 0;
+    if (::GetConsoleMode(h, &mode)) {
+      ::SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+  };
+  enable_vt(STD_OUTPUT_HANDLE);
+  enable_vt(STD_ERROR_HANDLE);
+#endif
+}
+
 static std::string user_home_dir() {
+#ifdef _WIN32
+  if (const char* h = std::getenv("USERPROFILE"); h && *h) return h;
+  const char* drv = std::getenv("HOMEDRIVE");
+  const char* hp = std::getenv("HOMEPATH");
+  if (drv && *drv && hp && *hp) return std::string(drv) + hp;
+  if (const char* h = std::getenv("HOME"); h && *h) return h;
+  return ".";
+#else
   if (const char* h = std::getenv("HOME"); h && *h) return h;
   if (struct passwd* pw = ::getpwuid(::getuid())) {
     if (pw->pw_dir && *pw->pw_dir) return pw->pw_dir;
   }
   return ".";
+#endif
 }
 
 std::string default_home_dir() {
@@ -229,7 +286,9 @@ std::string default_home_dir() {
 
 std::string expand_home(const std::string& path) {
   if (path == "~") return user_home_dir();
-  if (starts_with(path, "~/")) return user_home_dir() + path.substr(1);
+  if (starts_with(path, "~/") || starts_with(path, "~\\")) {
+    return user_home_dir() + path.substr(1);
+  }
   return path;
 }
 
@@ -241,6 +300,34 @@ bool ensure_dir(const std::string& path, std::string& err) {
     return false;
   }
   return true;
+}
+
+bool is_readable_file(const std::string& path) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  return fs::is_regular_file(path, ec);
+}
+
+void remove_file_quiet(const std::string& path) {
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+bool replace_file_atomic(const std::string& src, const std::string& dst, std::string& err) {
+#ifdef _WIN32
+  if (!::MoveFileExA(src.c_str(), dst.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    err = "MoveFileEx failed (error " + std::to_string(::GetLastError()) + ")";
+    return false;
+  }
+  return true;
+#else
+  if (::rename(src.c_str(), dst.c_str()) != 0) {
+    err = "rename failed: " + std::string(std::strerror(errno));
+    return false;
+  }
+  return true;
+#endif
 }
 
 bool read_file_text(const std::string& path, std::string& out) {
@@ -262,7 +349,29 @@ bool write_file_atomic(const std::string& path, const std::string& content, std:
       return false;
     }
   }
-  std::string tmp = path + ".tmp." + std::to_string(::getpid());
+  std::string tmp = path + ".tmp." + std::to_string(current_pid());
+#ifdef _WIN32
+  HANDLE h = ::CreateFileA(tmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    err = "failed to open temp file '" + tmp + "' (error " + std::to_string(::GetLastError()) + ")";
+    return false;
+  }
+  size_t written = 0;
+  while (written < content.size()) {
+    DWORD chunk = static_cast<DWORD>(std::min<size_t>(content.size() - written, 16 * 1024 * 1024));
+    DWORD n = 0;
+    if (!::WriteFile(h, content.data() + written, chunk, &n, nullptr)) {
+      err = "write failed (error " + std::to_string(::GetLastError()) + ")";
+      ::CloseHandle(h);
+      remove_file_quiet(tmp);
+      return false;
+    }
+    written += static_cast<size_t>(n);
+  }
+  ::FlushFileBuffers(h);
+  ::CloseHandle(h);
+#else
   int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) {
     err = "failed to open temp file '" + tmp + "': " + std::strerror(errno);
@@ -282,9 +391,9 @@ bool write_file_atomic(const std::string& path, const std::string& content, std:
   }
   ::fsync(fd);
   ::close(fd);
-  if (::rename(tmp.c_str(), path.c_str()) != 0) {
-    err = "rename failed: " + std::string(std::strerror(errno));
-    ::unlink(tmp.c_str());
+#endif
+  if (!replace_file_atomic(tmp, path, err)) {
+    remove_file_quiet(tmp);
     return false;
   }
   return true;
@@ -338,7 +447,11 @@ int64_t monotonic_ms() {
 std::string iso8601_now_utc() {
   std::time_t t = std::time(nullptr);
   std::tm tm_utc{};
+#ifdef _WIN32
+  ::gmtime_s(&tm_utc, &t);
+#else
   ::gmtime_r(&t, &tm_utc);
+#endif
   char buf[32];
   std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
   return buf;
@@ -476,12 +589,212 @@ bool sha256_file(const std::string& path, std::string& hex_out, std::string& err
   return true;
 }
 
+#ifdef _WIN32
+std::string win32_quote_cmdline(const std::vector<std::string>& argv) {
+  std::string out;
+  for (size_t i = 0; i < argv.size(); ++i) {
+    if (i > 0) out.push_back(' ');
+    const std::string& arg = argv[i];
+    bool needs_quote = arg.empty() || arg.find_first_of(" \t\n\v\"") != std::string::npos;
+    if (!needs_quote) {
+      out += arg;
+      continue;
+    }
+    out.push_back('"');
+    size_t bs = 0;
+    for (char c : arg) {
+      if (c == '\\') {
+        ++bs;
+      } else if (c == '"') {
+        out.append(bs * 2 + 1, '\\');
+        out.push_back('"');
+        bs = 0;
+      } else {
+        out.append(bs, '\\');
+        out.push_back(c);
+        bs = 0;
+      }
+    }
+    out.append(bs * 2, '\\');
+    out.push_back('"');
+  }
+  return out;
+}
+
+std::string win32_build_command_line(const std::vector<std::string>& argv) {
+  if (argv.empty()) return "";
+  std::string low = to_lower(argv[0]);
+  if (ends_with(low, ".cmd") || ends_with(low, ".bat")) {
+    // cmd.exe /d /s /c " <quoted> " strips the outer quotes and executes the script safely.
+    return "cmd.exe /d /s /c \"" + win32_quote_cmdline(argv) + "\"";
+  }
+  return win32_quote_cmdline(argv);
+}
+
+void* win32_open_inherit_file(const std::string& path, bool write, bool append) {
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  DWORD access = write ? (append ? FILE_APPEND_DATA : GENERIC_WRITE) : GENERIC_READ;
+  DWORD disp = write ? (append ? OPEN_ALWAYS : CREATE_ALWAYS) : OPEN_EXISTING;
+  DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  HANDLE h = ::CreateFileA(path.c_str(), access, share, &sa, disp, FILE_ATTRIBUTE_NORMAL, nullptr);
+  return h == INVALID_HANDLE_VALUE ? nullptr : static_cast<void*>(h);
+}
+
+bool win32_spawn_process(const std::vector<std::string>& argv,
+                         void* h_in, void* h_out, void* h_err,
+                         unsigned long creation_flags,
+                         void*& out_process, void*& out_thread,
+                         unsigned long& out_pid, unsigned long& out_err) {
+  out_process = nullptr;
+  out_thread = nullptr;
+  out_pid = 0;
+  out_err = 0;
+  std::string cmd = win32_build_command_line(argv);
+  if (cmd.empty()) {
+    out_err = ERROR_INVALID_PARAMETER;
+    return false;
+  }
+
+  std::vector<HANDLE> inherit;
+  auto add_unique = [&](void* p) {
+    HANDLE h = static_cast<HANDLE>(p);
+    if (!h || h == INVALID_HANDLE_VALUE) return;
+    if (std::find(inherit.begin(), inherit.end(), h) == inherit.end()) inherit.push_back(h);
+  };
+  add_unique(h_in);
+  add_unique(h_out);
+  add_unique(h_err);
+
+  STARTUPINFOEXA six{};
+  six.StartupInfo.cb = sizeof(six);
+  six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  six.StartupInfo.hStdInput = static_cast<HANDLE>(h_in);
+  six.StartupInfo.hStdOutput = static_cast<HANDLE>(h_out);
+  six.StartupInfo.hStdError = static_cast<HANDLE>(h_err);
+
+  std::vector<uint8_t> attr_buf;
+  bool has_attr = false;
+  if (!inherit.empty()) {
+    SIZE_T attr_size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    if (attr_size > 0) {
+      attr_buf.resize(attr_size);
+      six.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+      if (::InitializeProcThreadAttributeList(six.lpAttributeList, 1, 0, &attr_size)) {
+        has_attr = true;
+        ::UpdateProcThreadAttribute(six.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                    inherit.data(), inherit.size() * sizeof(HANDLE),
+                                    nullptr, nullptr);
+      } else {
+        six.lpAttributeList = nullptr;
+      }
+    }
+  }
+
+  PROCESS_INFORMATION pi{};
+  DWORD flags = static_cast<DWORD>(creation_flags) |
+                (has_attr ? EXTENDED_STARTUPINFO_PRESENT : 0);
+  BOOL ok = ::CreateProcessA(nullptr, cmd.data(), nullptr, nullptr,
+                             inherit.empty() ? FALSE : TRUE, flags, nullptr, nullptr,
+                             &six.StartupInfo, &pi);
+  if (!ok) out_err = ::GetLastError();
+  if (has_attr) ::DeleteProcThreadAttributeList(six.lpAttributeList);
+  if (!ok) return false;
+  out_process = static_cast<void*>(pi.hProcess);
+  out_thread = static_cast<void*>(pi.hThread);
+  out_pid = pi.dwProcessId;
+  return true;
+}
+#endif
+
 int run_command_capture(const std::vector<std::string>& argv,
                         std::string& stdout_out,
                         int timeout_ms) {
   stdout_out.clear();
   if (argv.empty()) return -1;
 
+#ifdef _WIN32
+  std::string exe = find_executable(argv[0]);
+  if (exe.empty()) return -1;
+  std::vector<std::string> resolved = argv;
+  resolved[0] = exe;
+
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE rd = nullptr, wr = nullptr;
+  if (!::CreatePipe(&rd, &wr, &sa, 0)) return -1;
+  ::SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+  HANDLE nul_in = static_cast<HANDLE>(win32_open_inherit_file("NUL", false, false));
+  HANDLE nul_err = static_cast<HANDLE>(win32_open_inherit_file("NUL", true, false));
+
+  void* proc_v = nullptr;
+  void* thread_v = nullptr;
+  unsigned long child_pid = 0, werr = 0;
+  bool ok = win32_spawn_process(resolved, nul_in, wr, nul_err, CREATE_NO_WINDOW,
+                                proc_v, thread_v, child_pid, werr);
+  ::CloseHandle(wr);
+  if (nul_in) ::CloseHandle(nul_in);
+  if (nul_err) ::CloseHandle(nul_err);
+  if (!ok) {
+    ::CloseHandle(rd);
+    return -1;
+  }
+  HANDLE h_proc = static_cast<HANDLE>(proc_v);
+  ::CloseHandle(static_cast<HANDLE>(thread_v));
+
+  const int64_t deadline = monotonic_ms() + timeout_ms;
+  constexpr size_t kMaxCapture = 4 * kMiB;
+  bool timed_out = false;
+  char buf[4096];
+
+  while (true) {
+    DWORD avail = 0;
+    if (::PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      DWORD want = static_cast<DWORD>(std::min<size_t>(avail, sizeof(buf)));
+      DWORD got = 0;
+      if (::ReadFile(rd, buf, want, &got, nullptr) && got > 0) {
+        if (stdout_out.size() < kMaxCapture) {
+          size_t take = std::min(static_cast<size_t>(got), kMaxCapture - stdout_out.size());
+          stdout_out.append(buf, take);
+        }
+        continue;
+      }
+      break;
+    }
+    if (::WaitForSingleObject(h_proc, 0) == WAIT_OBJECT_0) {
+      while (::PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+        DWORD got = 0;
+        if (!::ReadFile(rd, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+        if (stdout_out.size() < kMaxCapture) {
+          size_t take = std::min(static_cast<size_t>(got), kMaxCapture - stdout_out.size());
+          stdout_out.append(buf, take);
+        }
+      }
+      break;
+    }
+    if (monotonic_ms() >= deadline) {
+      timed_out = true;
+      break;
+    }
+    sleep_ms(10);
+  }
+  ::CloseHandle(rd);
+
+  if (timed_out) {
+    ::TerminateProcess(h_proc, 1);
+    ::WaitForSingleObject(h_proc, 2000);
+    ::CloseHandle(h_proc);
+    return -1;
+  }
+  DWORD code = 1;
+  ::GetExitCodeProcess(h_proc, &code);
+  ::CloseHandle(h_proc);
+  return static_cast<int>(code);
+#else
   int pipefd[2];
   if (::pipe(pipefd) != 0) return -1;
 
@@ -557,10 +870,45 @@ int run_command_capture(const std::vector<std::string>& argv,
   if (timed_out) return -1;
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   return -1;
+#endif
 }
 
 std::string find_executable(const std::string& name) {
   if (name.empty()) return "";
+#ifdef _WIN32
+  auto is_file = [](const std::string& p) {
+    DWORD a = ::GetFileAttributesA(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+  };
+  auto check_exts = [&](const std::string& base) -> std::string {
+    if (is_file(base)) return base;
+    std::string low = to_lower(base);
+    if (!ends_with(low, ".exe") && !ends_with(low, ".cmd") && !ends_with(low, ".bat")) {
+      for (const char* ext : {".exe", ".cmd", ".bat"}) {
+        std::string c = base + ext;
+        if (is_file(c)) return c;
+      }
+    }
+    return "";
+  };
+  if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+    return check_exts(name);
+  }
+  const char* path_env = std::getenv("PATH");
+  if (!path_env) return "";
+  for (std::string dir : split(path_env, ';')) {
+    dir = trim(dir);
+    if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"') {
+      dir = dir.substr(1, dir.size() - 2);
+    }
+    if (dir.empty()) continue;
+    char last = dir.back();
+    std::string base = (last == '\\' || last == '/') ? (dir + name) : (dir + "\\" + name);
+    std::string found = check_exts(base);
+    if (!found.empty()) return found;
+  }
+  return "";
+#else
   if (name.find('/') != std::string::npos) {
     return ::access(name.c_str(), X_OK) == 0 ? name : "";
   }
@@ -572,11 +920,18 @@ std::string find_executable(const std::string& name) {
     if (::access(candidate.c_str(), X_OK) == 0) return candidate;
   }
   return "";
+#endif
 }
 
 uint16_t pick_free_loopback_port() {
+  ensure_sockets_init();
+#ifdef _WIN32
+  SOCKET fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd == INVALID_SOCKET) return 0;
+#else
   int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return 0;
+#endif
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -588,12 +943,24 @@ uint16_t pick_free_loopback_port() {
       port = ntohs(addr.sin_port);
     }
   }
+#ifdef _WIN32
+  ::closesocket(fd);
+#else
   ::close(fd);
+#endif
   return port;
 }
 
 std::string self_executable_path() {
-#ifdef __APPLE__
+#ifdef _WIN32
+  char buf[4096];
+  DWORD n = ::GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf) - 1));
+  if (n > 0 && n < sizeof(buf) - 1) {
+    buf[n] = '\0';
+    return std::string(buf);
+  }
+  return "simpler.exe";
+#elif defined(__APPLE__)
   uint32_t size = 0;
   _NSGetExecutablePath(nullptr, &size);
   std::string buf(size, '\0');
@@ -601,6 +968,7 @@ std::string self_executable_path() {
     buf.resize(std::strlen(buf.c_str()));
     return buf;
   }
+  return "simpler";
 #else
   char buf[4096];
   ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
@@ -608,8 +976,8 @@ std::string self_executable_path() {
     buf[n] = '\0';
     return std::string(buf);
   }
-#endif
   return "simpler";
+#endif
 }
 
 } // namespace simpler

@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
-#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -349,20 +348,28 @@ bool Config::load(const std::string& explicit_config_path, Config& out, std::str
 
 std::string Config::resolve_backend() const {
   if (!backend_path.empty()) {
-    std::string p = find_executable(backend_path);
-    if (!p.empty()) return p;
-    return "";
+    return find_executable(backend_path);
   }
-  const std::vector<std::string> candidates = {
-      home_dir + "/bin/llama-server",
-      "./llama-server",
-      find_executable("llama-server"),
-      "/opt/homebrew/bin/llama-server",
-      "/usr/local/bin/llama-server",
-      "/usr/bin/llama-server",
-  };
+  std::vector<std::string> candidates;
+  std::string self = self_executable_path();
+  fs::path self_dir = fs::path(self).parent_path();
+#ifdef _WIN32
+  if (!self_dir.empty()) candidates.push_back((self_dir / "llama-server.exe").string());
+  candidates.push_back(home_dir + "/bin/llama-server.exe");
+  candidates.push_back(".\\llama-server.exe");
+  candidates.push_back("llama-server.exe");
+#else
+  if (!self_dir.empty()) candidates.push_back((self_dir / "llama-server").string());
+  candidates.push_back(home_dir + "/bin/llama-server");
+  candidates.push_back("./llama-server");
+  candidates.push_back("llama-server");
+  candidates.push_back("/opt/homebrew/bin/llama-server");
+  candidates.push_back("/usr/local/bin/llama-server");
+  candidates.push_back("/usr/bin/llama-server");
+#endif
   for (const auto& c : candidates) {
-    if (!c.empty() && ::access(c.c_str(), X_OK) == 0) return c;
+    std::string found = find_executable(c);
+    if (!found.empty()) return found;
   }
   return "";
 }

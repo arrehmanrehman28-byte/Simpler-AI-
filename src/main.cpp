@@ -2,20 +2,36 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
 #include <signal.h>
 #include <sstream>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "simpler/config.hpp"
 #include "simpler/gguf.hpp"
 #include "simpler/hardware.hpp"
 #include "simpler/http.hpp"
 #include "simpler/optimizer.hpp"
+#include "simpler/platform.hpp"
 #include "simpler/registry.hpp"
 #include "simpler/server.hpp"
 #include "simpler/term.hpp"
@@ -54,7 +70,42 @@ bool ensure_daemon_running(const Config& cfg, std::string& err) {
   std::string log_path = cfg.home_dir + "/daemon.log";
   std::string self = self_executable_path();
 
+  std::vector<std::string> args = {
+      self, "serve",
+      "--host", cfg.host,
+      "--port", std::to_string(cfg.port),
+  };
+  if (is_readable_file(cfg.config_path)) {
+    args.push_back("--config");
+    args.push_back(cfg.config_path);
+  }
+  if (!cfg.webui) {
+    args.push_back("--no-webui");
+  }
+  if (!cfg.backend_path.empty()) {
+    args.push_back("--backend");
+    args.push_back(cfg.backend_path);
+  }
+
   std::cerr << "Starting Simpler AI daemon on http://" << cfg.host << ":" << cfg.port << "...\n";
+#ifdef _WIN32
+  void* nul_in = win32_open_inherit_file("NUL", false, false);
+  void* log_h = win32_open_inherit_file(log_path, true, true);
+  void* proc_v = nullptr;
+  void* thread_v = nullptr;
+  unsigned long child_pid = 0, werr = 0;
+  unsigned long flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+  bool ok = win32_spawn_process(args, nul_in, log_h, log_h, flags,
+                                proc_v, thread_v, child_pid, werr);
+  if (nul_in) ::CloseHandle(static_cast<HANDLE>(nul_in));
+  if (log_h) ::CloseHandle(static_cast<HANDLE>(log_h));
+  if (!ok) {
+    err = "failed to launch daemon process (error " + std::to_string(werr) + ")";
+    return false;
+  }
+  ::CloseHandle(static_cast<HANDLE>(thread_v));
+  ::CloseHandle(static_cast<HANDLE>(proc_v));
+#else
   pid_t pid = ::fork();
   if (pid < 0) {
     err = "failed to fork daemon process";
@@ -66,32 +117,17 @@ bool ensure_daemon_running(const Config& cfg, std::string& err) {
     if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
     int logfd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (logfd >= 0) { ::dup2(logfd, STDOUT_FILENO); ::dup2(logfd, STDERR_FILENO); ::close(logfd); }
-    std::vector<std::string> args = {
-        self, "serve",
-        "--host", cfg.host,
-        "--port", std::to_string(cfg.port),
-    };
-    if (!cfg.config_path.empty() && ::access(cfg.config_path.c_str(), R_OK) == 0) {
-      args.push_back("--config");
-      args.push_back(cfg.config_path);
-    }
-    if (!cfg.webui) {
-      args.push_back("--no-webui");
-    }
-    if (!cfg.backend_path.empty()) {
-      args.push_back("--backend");
-      args.push_back(cfg.backend_path);
-    }
     std::vector<char*> cargs;
     for (auto& a : args) cargs.push_back(a.data());
     cargs.push_back(nullptr);
     ::execvp(self.c_str(), cargs.data());
     ::_exit(127);
   }
+#endif
 
   for (int i = 0; i < 60; ++i) {
     if (daemon_alive(cfg)) return true;
-    ::usleep(100000);
+    sleep_ms(100);
   }
   err = "timed out waiting for daemon to start; check " + log_path;
   return false;
@@ -316,7 +352,9 @@ int cmd_serve(int argc, char** argv, Config& cfg) {
   g_interrupted.store(false);
   ::signal(SIGINT, on_signal);
   ::signal(SIGTERM, on_signal);
+#ifdef SIGPIPE
   ::signal(SIGPIPE, SIG_IGN);
+#endif
 
   ApiServer server(cfg);
   std::atomic<bool> done{false};
@@ -327,7 +365,7 @@ int cmd_serve(int argc, char** argv, Config& cfg) {
         server.stop();
         break;
       }
-      ::usleep(50000);
+      sleep_ms(50);
     }
   });
 
@@ -685,6 +723,9 @@ int cmd_ui(int argc, char** argv, Config& cfg) {
   std::string url = "http://" + client_host(cfg) + ":" + std::to_string(cfg.port) + "/ui";
   std::cout << "Simpler AI Web Studio: " << term::cyan(url) << "\n";
   if (!no_open) {
+#ifdef _WIN32
+    ::ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
     std::string opener = find_executable("open");
     if (opener.empty()) opener = find_executable("xdg-open");
     if (!opener.empty()) {
@@ -701,6 +742,7 @@ int cmd_ui(int argc, char** argv, Config& cfg) {
         ::_exit(127);
       }
     }
+#endif
   }
   return 0;
 }
@@ -756,7 +798,7 @@ bool stream_chat_turn(const Config& cfg, const std::string& model, const Json& m
   if (temp) req["temperature"] = *temp;
   if (top_p) req["top_p"] = *top_p;
 
-  bool is_tty = ::isatty(STDOUT_FILENO) != 0;
+  bool is_tty = simpler::is_tty(STDOUT_FILENO);
   bool in_thinking = false;
   int http_status = 0;
   std::string line_buf;
@@ -959,7 +1001,7 @@ int cmd_run(int argc, char** argv, Config& cfg) {
   }
 
   // Read piped stdin as one-shot prompt when stdin is not a terminal.
-  if (prompt.empty() && !::isatty(STDIN_FILENO)) {
+  if (prompt.empty() && !simpler::is_tty(STDIN_FILENO)) {
     std::ostringstream ss;
     ss << std::cin.rdbuf();
     prompt = trim(ss.str());
@@ -967,7 +1009,9 @@ int cmd_run(int argc, char** argv, Config& cfg) {
   }
 
   ::signal(SIGINT, on_signal);
+#ifdef SIGPIPE
   ::signal(SIGPIPE, SIG_IGN);
+#endif
 
   if (!prompt.empty()) {
     Json um = Json::object();
@@ -1064,6 +1108,7 @@ int cmd_run(int argc, char** argv, Config& cfg) {
 } // namespace
 
 int main(int argc, char** argv) {
+  init_platform();
   if (argc < 2) {
     print_usage();
     return 0;

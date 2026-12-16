@@ -32,7 +32,7 @@ simpler serve (ApiServer + HttpServer, ~1.9 MiB idle RSS, 704 KB binary)
 - Isolating inference in a child `llama-server` process means unloading an idle model immediately returns **100%** of its RSS, `mmap` mappings, and CUDA/Metal/ROCm VRAM contexts to the OS, and a backend crash never kills the daemon.
 - Upgrading `llama.cpp` requires replacing only `llama-server`, not recompiling Simpler AI.
 
-**Platform support:** Native Linux and macOS (Windows via WSL2). Requires `curl` on `PATH` for remote `simpler pull`.
+**Platform support:** Native Linux, macOS, and Windows 10/11 (`simpler.exe`, statically linked with no extra runtime DLLs). Requires `curl` on `PATH` for remote `simpler pull` (preinstalled on Windows 10/11, macOS, and most Linux distros).
 
 ## Installation
 
@@ -45,11 +45,21 @@ git clone https://github.com/arrehmanrehman28-byte/Simpler-AI-.git
 cd Simpler-AI-
 make
 sudo make install   # installs to /usr/local/bin/simpler (or set PREFIX=~/.local)
+
+# Or cross-compile standalone Windows x64 binary (simpler.exe) from Linux/macOS:
+make windows                                               # uses x86_64-w64-mingw32-g++
+make windows WIN_CXX="zig c++ -target x86_64-windows-gnu"  # or using Zig
 ```
+
+Prebuilt `simpler-windows-x86_64` (`simpler.exe`), `simpler-linux-x86_64`, and `simpler-macos-arm64` binaries are also built and uploaded as downloadable artifacts on every GitHub Actions CI run.
 
 ### 2. Install the `llama-server` backend
 
 ```bash
+# Windows (PowerShell — downloads latest ggml-org/llama.cpp into %USERPROFILE%\.simpler-ai\bin)
+.\scripts\install-backend.ps1          # CPU
+.\scripts\install-backend.ps1 -Vulkan  # Vulkan GPU
+
 # macOS (Homebrew)
 brew install llama.cpp
 

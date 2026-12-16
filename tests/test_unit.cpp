@@ -14,6 +14,7 @@
 #include "simpler/http.hpp"
 #include "simpler/json.hpp"
 #include "simpler/optimizer.hpp"
+#include "simpler/platform.hpp"
 #include "simpler/registry.hpp"
 #include "simpler/term.hpp"
 #include "simpler/util.hpp"
@@ -23,6 +24,22 @@ namespace fs = std::filesystem;
 using namespace simpler;
 
 namespace {
+
+void set_env_var(const char* k, const char* v) {
+#ifdef _WIN32
+  ::_putenv_s(k, v);
+#else
+  ::setenv(k, v, 1);
+#endif
+}
+
+void unset_env_var(const char* k) {
+#ifdef _WIN32
+  ::_putenv_s(k, "");
+#else
+  ::unsetenv(k);
+#endif
+}
 
 int g_failed = 0;
 int g_passed = 0;
@@ -180,13 +197,13 @@ aliases:
   CHECK(cfg.custom_aliases["fast"] == "smollm2:360m");
 
   // Env override.
-  ::setenv("SIMPLER_PORT", "19999", 1);
-  ::setenv("SIMPLER_KV_CACHE", "q4_0", 1);
+  set_env_var("SIMPLER_PORT", "19999");
+  set_env_var("SIMPLER_KV_CACHE", "q4_0");
   CHECK(cfg.apply_env(err));
   CHECK(cfg.port == 19999);
   CHECK(cfg.kv_cache_k == "q4_0" && cfg.kv_cache_v == "q4_0");
-  ::unsetenv("SIMPLER_PORT");
-  ::unsetenv("SIMPLER_KV_CACHE");
+  unset_env_var("SIMPLER_PORT");
+  unset_env_var("SIMPLER_KV_CACHE");
 }
 
 void test_gguf_and_kv_math() {
@@ -373,11 +390,11 @@ void test_web_and_http_helpers() {
   CHECK(lookup_web_asset("/favicon.svg", a) && a.size > 50);
   CHECK(!lookup_web_asset("/does-not-exist", a));
 
-  ::setenv("NO_COLOR", "1", 1);
+  set_env_var("NO_COLOR", "1");
   CHECK(!term::color_enabled(STDOUT_FILENO));
   CHECK(term::bold("hi") == "hi");
   CHECK(term::meter(50, 100, 10) == "[#####-----]");
-  ::unsetenv("NO_COLOR");
+  unset_env_var("NO_COLOR");
 }
 
 } // namespace

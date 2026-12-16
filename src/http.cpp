@@ -1,11 +1,26 @@
 #include "simpler/http.hpp"
 #include "simpler/util.hpp"
 
-#include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -15,6 +30,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#endif
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -27,26 +43,85 @@ constexpr size_t kMaxHeaderBytes = 64 * 1024;
 constexpr size_t kMaxBodyBytes = 32 * 1024 * 1024;
 constexpr int kMaxConcurrentWorkers = 64;
 
-struct FdGuard {
-  int fd = -1;
-  ~FdGuard() { if (fd >= 0) ::close(fd); }
-  int release() { int t = fd; fd = -1; return t; }
-};
-
-void configure_socket(int fd) {
-  int one = 1;
-  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-#ifdef SO_NOSIGPIPE
-  ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+inline void close_socket(SocketFd fd) {
+  if (!is_valid_socket(fd)) return;
+#ifdef _WIN32
+  ::closesocket(static_cast<SOCKET>(fd));
+#else
+  ::close(fd);
 #endif
 }
 
-bool send_all(int fd, const char* data, size_t len) {
+inline int sock_errno() {
+#ifdef _WIN32
+  return ::WSAGetLastError();
+#else
+  return errno;
+#endif
+}
+
+inline bool sock_is_eintr(int e) {
+#ifdef _WIN32
+  return e == WSAEINTR;
+#else
+  return e == EINTR;
+#endif
+}
+
+inline bool sock_is_in_progress(int e) {
+#ifdef _WIN32
+  return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
+#else
+  return e == EINPROGRESS;
+#endif
+}
+
+inline std::string sock_strerror(int e) {
+#ifdef _WIN32
+  return "WSA error " + std::to_string(e);
+#else
+  return std::strerror(e);
+#endif
+}
+
+inline int64_t sock_send(SocketFd fd, const char* data, size_t len) {
+#ifdef _WIN32
+  int chunk = static_cast<int>(std::min<size_t>(len, 16 * 1024 * 1024));
+  return static_cast<int64_t>(::send(static_cast<SOCKET>(fd), data, chunk, 0));
+#else
+  return static_cast<int64_t>(::send(fd, data, len, MSG_NOSIGNAL));
+#endif
+}
+
+inline int64_t sock_recv(SocketFd fd, char* dst, size_t cap) {
+#ifdef _WIN32
+  int chunk = static_cast<int>(std::min<size_t>(cap, 16 * 1024 * 1024));
+  return static_cast<int64_t>(::recv(static_cast<SOCKET>(fd), dst, chunk, 0));
+#else
+  return static_cast<int64_t>(::recv(fd, dst, cap, 0));
+#endif
+}
+
+struct FdGuard {
+  SocketFd fd = kInvalidSocket;
+  ~FdGuard() { close_socket(fd); }
+  SocketFd release() { SocketFd t = fd; fd = kInvalidSocket; return t; }
+};
+
+void configure_socket(SocketFd fd) {
+  int one = 1;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+#ifdef SO_NOSIGPIPE
+  ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
+}
+
+bool send_all(SocketFd fd, const char* data, size_t len) {
   size_t sent = 0;
   while (sent < len) {
-    ssize_t n = ::send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+    int64_t n = sock_send(fd, data + sent, len - sent);
     if (n < 0) {
-      if (errno == EINTR) continue;
+      if (sock_is_eintr(sock_errno())) continue;
       return false;
     }
     if (n == 0) return false;
@@ -55,12 +130,17 @@ bool send_all(int fd, const char* data, size_t len) {
   return true;
 }
 
-void set_recv_timeout(int fd, int timeout_ms) {
-  if (timeout_ms <= 0) return;
+void set_recv_timeout(SocketFd fd, int timeout_ms) {
+  if (timeout_ms < 0) return;
+#ifdef _WIN32
+  DWORD ms = static_cast<DWORD>(timeout_ms);
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
   timeval tv{};
   tv.tv_sec = timeout_ms / 1000;
   tv.tv_usec = (timeout_ms % 1000) * 1000;
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
 }
 
 bool parse_headers_block(const std::string& block,
@@ -84,14 +164,14 @@ bool parse_headers_block(const std::string& block,
 }
 
 // Read until "\r\n\r\n" or header cap. Excess bytes already read remain in `leftover`.
-bool read_until_headers_end(int fd, std::string& header_block, std::string& leftover) {
+bool read_until_headers_end(SocketFd fd, std::string& header_block, std::string& leftover) {
   std::string buf;
   buf.reserve(1024);
   char tmp[2048];
   while (buf.size() < kMaxHeaderBytes) {
-    ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+    int64_t n = sock_recv(fd, tmp, sizeof(tmp));
     if (n < 0) {
-      if (errno == EINTR) continue;
+      if (sock_is_eintr(sock_errno())) continue;
       return false;
     }
     if (n == 0) return false;
@@ -157,7 +237,8 @@ private:
   std::string buf_;
 };
 
-int connect_tcp(const std::string& host, uint16_t port, int timeout_ms, std::string& err) {
+SocketFd connect_tcp(const std::string& host, uint16_t port, int timeout_ms, std::string& err) {
+  ensure_sockets_init();
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -166,46 +247,76 @@ int connect_tcp(const std::string& host, uint16_t port, int timeout_ms, std::str
   int gai = ::getaddrinfo(host.c_str(), port_s.c_str(), &hints, &res);
   if (gai != 0 || !res) {
     err = "cannot resolve host '" + host + "': " + ::gai_strerror(gai);
-    return -1;
+    return kInvalidSocket;
   }
 
-  int sock = -1;
+  SocketFd sock = kInvalidSocket;
+#ifdef _WIN32
+  int last_err = WSAECONNREFUSED;
+#else
   int last_err = ECONNREFUSED;
+#endif
   for (addrinfo* p = res; p; p = p->ai_next) {
-    int fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-    if (fd < 0) continue;
+    SocketFd fd = static_cast<SocketFd>(::socket(p->ai_family, p->ai_socktype, p->ai_protocol));
+    if (!is_valid_socket(fd)) continue;
     configure_socket(fd);
+#ifdef _WIN32
+    u_long nb = 1;
+    ::ioctlsocket(static_cast<SOCKET>(fd), FIONBIO, &nb);
+    int rc = ::connect(static_cast<SOCKET>(fd), p->ai_addr, static_cast<int>(p->ai_addrlen));
+#else
     int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     int rc = ::connect(fd, p->ai_addr, p->ai_addrlen);
+#endif
+    int ce = (rc == 0) ? 0 : sock_errno();
     if (rc == 0) {
       sock = fd;
-    } else if (errno == EINPROGRESS) {
+    } else if (sock_is_in_progress(ce)) {
+#ifdef _WIN32
+      WSAPOLLFD pfd{static_cast<SOCKET>(fd), POLLOUT, 0};
+      int pr = ::WSAPoll(&pfd, 1, timeout_ms);
+#else
       pollfd pfd{fd, POLLOUT, 0};
       int pr = ::poll(&pfd, 1, timeout_ms);
+#endif
       if (pr > 0) {
         int so_err = 0;
         socklen_t slen = sizeof(so_err);
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &slen) == 0 &&
+            so_err == 0) {
           sock = fd;
         } else {
+#ifdef _WIN32
+          last_err = so_err ? so_err : WSAECONNREFUSED;
+#else
           last_err = so_err ? so_err : ECONNREFUSED;
+#endif
         }
       } else {
+#ifdef _WIN32
+        last_err = WSAETIMEDOUT;
+#else
         last_err = ETIMEDOUT;
+#endif
       }
     } else {
-      last_err = errno;
+      last_err = ce;
     }
-    if (sock >= 0) {
+    if (is_valid_socket(sock)) {
+#ifdef _WIN32
+      nb = 0;
+      ::ioctlsocket(static_cast<SOCKET>(sock), FIONBIO, &nb);
+#else
       if (flags >= 0) ::fcntl(sock, F_SETFL, flags);
+#endif
       break;
     }
-    ::close(fd);
+    close_socket(fd);
   }
   ::freeaddrinfo(res);
-  if (sock < 0) {
-    err = "connection to " + host + ":" + port_s + " failed: " + std::strerror(last_err);
+  if (!is_valid_socket(sock)) {
+    err = "connection to " + host + ":" + port_s + " failed: " + sock_strerror(last_err);
   }
   return sock;
 }
@@ -334,7 +445,10 @@ HttpServer::~HttpServer() {
 }
 
 bool HttpServer::listen(const std::string& host, uint16_t port, std::string& err) {
+  ensure_sockets_init();
+#ifdef SIGPIPE
   ::signal(SIGPIPE, SIG_IGN);
+#endif
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
@@ -348,22 +462,24 @@ bool HttpServer::listen(const std::string& host, uint16_t port, std::string& err
     return false;
   }
 
-  FdGuard fg{::socket(res->ai_family, res->ai_socktype, res->ai_protocol)};
-  if (fg.fd < 0) {
-    err = "socket() failed: " + std::string(std::strerror(errno));
+  FdGuard fg{static_cast<SocketFd>(::socket(res->ai_family, res->ai_socktype, res->ai_protocol))};
+  if (!is_valid_socket(fg.fd)) {
+    err = "socket() failed: " + sock_strerror(sock_errno());
     ::freeaddrinfo(res);
     return false;
   }
+#ifndef _WIN32
   int one = 1;
   ::setsockopt(fg.fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-  if (::bind(fg.fd, res->ai_addr, res->ai_addrlen) != 0) {
-    err = "failed to bind " + host + ":" + port_s + ": " + std::strerror(errno);
+#endif
+  if (::bind(fg.fd, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
+    err = "failed to bind " + host + ":" + port_s + ": " + sock_strerror(sock_errno());
     ::freeaddrinfo(res);
     return false;
   }
   ::freeaddrinfo(res);
   if (::listen(fg.fd, 64) != 0) {
-    err = "listen() failed: " + std::string(std::strerror(errno));
+    err = "listen() failed: " + sock_strerror(sock_errno());
     return false;
   }
   sockaddr_in bound{};
@@ -378,7 +494,7 @@ bool HttpServer::listen(const std::string& host, uint16_t port, std::string& err
   return true;
 }
 
-void HttpServer::handle_client(int fd, std::string remote, const HttpHandler& handler) {
+void HttpServer::handle_client(SocketFd fd, std::string remote, const HttpHandler& handler) {
   FdGuard fg{fd};
   configure_socket(fd);
   set_recv_timeout(fd, 30000);
@@ -421,8 +537,8 @@ void HttpServer::handle_client(int fd, std::string remote, const HttpHandler& ha
     int st = dec.feed(leftover.data(), leftover.size(), on_data);
     char tmp[4096];
     while (st == 0) {
-      ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
-      if (n < 0) { if (errno == EINTR) continue; return; }
+      int64_t n = sock_recv(fd, tmp, sizeof(tmp));
+      if (n < 0) { if (sock_is_eintr(sock_errno())) continue; return; }
       if (n == 0) return;
       st = dec.feed(tmp, static_cast<size_t>(n), on_data);
     }
@@ -443,16 +559,15 @@ void HttpServer::handle_client(int fd, std::string remote, const HttpHandler& ha
     char tmp[4096];
     while (req.body.size() < cl) {
       size_t want = std::min(sizeof(tmp), static_cast<size_t>(cl) - req.body.size());
-      ssize_t n = ::recv(fd, tmp, want, 0);
-      if (n < 0) { if (errno == EINTR) continue; return; }
+      int64_t n = sock_recv(fd, tmp, want);
+      if (n < 0) { if (sock_is_eintr(sock_errno())) continue; return; }
       if (n == 0) return;
       req.body.append(tmp, static_cast<size_t>(n));
     }
   }
 
   // Clear receive timeout before potentially long-running streaming inference.
-  timeval none{0, 0};
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+  set_recv_timeout(fd, 0);
 
   handler(req, writer);
   if (!writer.headers_sent()) {
@@ -464,16 +579,16 @@ void HttpServer::serve(HttpHandler handler) {
   while (running_.load()) {
     sockaddr_in cli{};
     socklen_t clen = sizeof(cli);
-    int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
-    if (cfd < 0) {
-      if (errno == EINTR) continue;
+    SocketFd cfd = static_cast<SocketFd>(::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen));
+    if (!is_valid_socket(cfd)) {
+      if (sock_is_eintr(sock_errno())) continue;
       if (!running_.load()) break;
       continue;
     }
     if (active_workers_.load() >= kMaxConcurrentWorkers) {
       HttpWriter w(cfd);
       w.send_json(503, R"({"error":{"message":"server busy; too many concurrent requests"}})");
-      ::close(cfd);
+      close_socket(cfd);
       continue;
     }
     char ip[INET_ADDRSTRLEN] = {};
@@ -486,18 +601,22 @@ void HttpServer::serve(HttpHandler handler) {
   }
   // Brief grace wait so in-flight responses finish cleanly before caller destroys state.
   for (int i = 0; i < 50 && active_workers_.load() > 0; ++i) {
-    ::usleep(20000);
+    sleep_ms(20);
   }
 }
 
 void HttpServer::stop() {
   bool expected = true;
-  if (running_.compare_exchange_strong(expected, false) || listen_fd_ >= 0) {
-    int fd = listen_fd_;
-    listen_fd_ = -1;
-    if (fd >= 0) {
+  if (running_.compare_exchange_strong(expected, false) || is_valid_socket(listen_fd_)) {
+    SocketFd fd = listen_fd_;
+    listen_fd_ = kInvalidSocket;
+    if (is_valid_socket(fd)) {
+#ifdef _WIN32
+      ::shutdown(static_cast<SOCKET>(fd), SD_BOTH);
+#else
       ::shutdown(fd, SHUT_RDWR);
-      ::close(fd);
+#endif
+      close_socket(fd);
     }
   }
 }
@@ -511,7 +630,7 @@ HttpResponse http_request(const std::string& host,
                           int timeout_ms) {
   HttpResponse resp;
   FdGuard fg{connect_tcp(host, port, std::min(timeout_ms, 5000), resp.error)};
-  if (fg.fd < 0) return resp;
+  if (!is_valid_socket(fg.fd)) return resp;
   set_recv_timeout(fg.fd, timeout_ms);
 
   std::string req = method + " " + target + " HTTP/1.1\r\n"
@@ -557,8 +676,8 @@ HttpResponse http_request(const std::string& host,
     };
     int st = dec.feed(leftover.data(), leftover.size(), on_data);
     while (st == 0) {
-      ssize_t n = ::recv(fg.fd, tmp, sizeof(tmp), 0);
-      if (n < 0) { if (errno == EINTR) continue; resp.error = "read error"; return resp; }
+      int64_t n = sock_recv(fg.fd, tmp, sizeof(tmp));
+      if (n < 0) { if (sock_is_eintr(sock_errno())) continue; resp.error = "read error"; return resp; }
       if (n == 0) break;
       st = dec.feed(tmp, static_cast<size_t>(n), on_data);
     }
@@ -567,16 +686,16 @@ HttpResponse http_request(const std::string& host,
     resp.body.reserve(std::min(cl, kMaxBodyBytes));
     resp.body.append(leftover, 0, std::min(leftover.size(), cl));
     while (resp.body.size() < cl) {
-      ssize_t n = ::recv(fg.fd, tmp, std::min(sizeof(tmp), cl - resp.body.size()), 0);
-      if (n < 0) { if (errno == EINTR) continue; resp.error = "read error"; return resp; }
+      int64_t n = sock_recv(fg.fd, tmp, std::min(sizeof(tmp), cl - resp.body.size()));
+      if (n < 0) { if (sock_is_eintr(sock_errno())) continue; resp.error = "read error"; return resp; }
       if (n == 0) break;
       resp.body.append(tmp, static_cast<size_t>(n));
     }
   } else {
     resp.body = std::move(leftover);
     while (resp.body.size() < kMaxBodyBytes) {
-      ssize_t n = ::recv(fg.fd, tmp, sizeof(tmp), 0);
-      if (n < 0) { if (errno == EINTR) continue; resp.error = "read error"; return resp; }
+      int64_t n = sock_recv(fg.fd, tmp, sizeof(tmp));
+      if (n < 0) { if (sock_is_eintr(sock_errno())) continue; resp.error = "read error"; return resp; }
       if (n == 0) break;
       resp.body.append(tmp, static_cast<size_t>(n));
     }
@@ -595,7 +714,7 @@ std::string http_post_stream(
     std::atomic<bool>* cancel) {
   std::string err;
   FdGuard fg{connect_tcp(host, port, connect_timeout_ms, err)};
-  if (fg.fd < 0) return err;
+  if (!is_valid_socket(fg.fd)) return err;
 
   std::string req = "POST " + target + " HTTP/1.1\r\n"
                     "Host: " + host + ":" + std::to_string(port) + "\r\n"
@@ -626,17 +745,22 @@ std::string http_post_stream(
   bool is_chunked =
       (te_it != headers.end() && to_lower(te_it->second).find("chunked") != std::string::npos);
 
-  auto recv_cancelable = [&](char* dst, size_t cap) -> ssize_t {
+  auto recv_cancelable = [&](char* dst, size_t cap) -> int64_t {
     while (true) {
       if (cancel && cancel->load()) return -2;
       if (cancel) {
+#ifdef _WIN32
+        WSAPOLLFD pfd{static_cast<SOCKET>(fg.fd), POLLIN, 0};
+        int pr = ::WSAPoll(&pfd, 1, 200);
+#else
         pollfd pfd{fg.fd, POLLIN, 0};
         int pr = ::poll(&pfd, 1, 200);
+#endif
         if (pr == 0) continue;
-        if (pr < 0) { if (errno == EINTR) continue; return -1; }
+        if (pr < 0) { if (sock_is_eintr(sock_errno())) continue; return -1; }
       }
-      ssize_t n = ::recv(fg.fd, dst, cap, 0);
-      if (n < 0 && errno == EINTR) continue;
+      int64_t n = sock_recv(fg.fd, dst, cap);
+      if (n < 0 && sock_is_eintr(sock_errno())) continue;
       return n;
     }
   };
@@ -646,7 +770,7 @@ std::string http_post_stream(
     ChunkDecoder dec;
     int st = dec.feed(leftover.data(), leftover.size(), on_chunk);
     while (st == 0) {
-      ssize_t n = recv_cancelable(tmp, sizeof(tmp));
+      int64_t n = recv_cancelable(tmp, sizeof(tmp));
       if (n == -2 || n == 0) break;
       if (n < 0) return "stream read interrupted";
       st = dec.feed(tmp, static_cast<size_t>(n), on_chunk);
@@ -659,7 +783,7 @@ std::string http_post_stream(
       rem -= take;
     }
     while (rem > 0) {
-      ssize_t n = recv_cancelable(tmp, std::min(sizeof(tmp), rem));
+      int64_t n = recv_cancelable(tmp, std::min(sizeof(tmp), rem));
       if (n == -2 || n == 0) break;
       if (n < 0) return "stream read interrupted";
       if (!on_chunk(tmp, static_cast<size_t>(n))) return "";
@@ -668,7 +792,7 @@ std::string http_post_stream(
   } else {
     if (!leftover.empty() && !on_chunk(leftover.data(), leftover.size())) return "";
     while (true) {
-      ssize_t n = recv_cancelable(tmp, sizeof(tmp));
+      int64_t n = recv_cancelable(tmp, sizeof(tmp));
       if (n == -2 || n == 0) break;
       if (n < 0) return "stream read interrupted";
       if (!on_chunk(tmp, static_cast<size_t>(n))) return "";

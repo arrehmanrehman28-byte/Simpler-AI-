@@ -52,7 +52,15 @@ def write_gguf(path: str, arch="qwen2", name="Qwen2.5-3B-Instruct", layers=36, c
 
 
 def run_cli(bin_path, args, env, check=True):
-    res = subprocess.run([bin_path] + args, env=env, capture_output=True, text=True)
+    res = subprocess.run(
+        [bin_path] + args,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
     if check and res.returncode != 0:
         raise AssertionError(
             f"CLI failed ({res.returncode}): {args}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
@@ -90,16 +98,24 @@ def http_raw(port, method, path, headers=None):
 
 def main():
     bin_path = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./simpler")
-    mock_backend = os.path.abspath(os.path.join(os.path.dirname(__file__), "mock_llama_server.py"))
-    os.chmod(mock_backend, 0o755)
+    mock_py = os.path.abspath(os.path.join(os.path.dirname(__file__), "mock_llama_server.py"))
+    if sys.platform != "win32":
+        os.chmod(mock_py, 0o755)
 
     with tempfile.TemporaryDirectory(prefix="simpler_e2e_") as tmp:
+        if sys.platform == "win32":
+            mock_backend = os.path.join(tmp, "mock_llama_server.cmd")
+            with open(mock_backend, "w", encoding="utf-8", newline="\r\n") as wf:
+                wf.write(f'@echo off\r\n"{sys.executable}" "{mock_py}" %*\r\n')
+        else:
+            mock_backend = mock_py
         home = os.path.join(tmp, "home")
         serve_dir = os.path.join(tmp, "hf")
         os.makedirs(serve_dir)
         gguf_src = os.path.join(serve_dir, "demo-qwen-Q4_K_M.gguf")
         write_gguf(gguf_src)
-        digest = hashlib.sha256(open(gguf_src, "rb").read()).hexdigest()
+        with open(gguf_src, "rb") as gf:
+            digest = hashlib.sha256(gf.read()).hexdigest()
 
         # Start local HTTP server pretending to host a GGUF file.
         hf_port = free_port()
@@ -292,7 +308,13 @@ def main():
 
             # 16. Stop daemon and verify --no-webui disables Web Studio.
             run_cli(bin_path, ["stop", "--daemon"], env)
-            time.sleep(0.3)
+            for _ in range(30):
+                try:
+                    http_json(port, "GET", "/health")
+                    time.sleep(0.1)
+                except Exception:
+                    break
+            time.sleep(0.2)
 
             env_noweb = env.copy()
             noweb_port = free_port()
@@ -316,8 +338,15 @@ def main():
                 st, _, _ = http_raw(noweb_port, "GET", "/ui")
                 assert st == 404
             finally:
-                proc.terminate()
-                proc.wait(timeout=5)
+                try:
+                    http_json(noweb_port, "POST", "/api/shutdown", {})
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait(timeout=5)
 
             print("E2E tests: all 16 scenarios passed.")
         finally:

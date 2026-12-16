@@ -148,7 +148,11 @@ bool read_le(std::FILE* f, T& out) {
 
 bool skip_bytes(std::FILE* f, uint64_t n) {
   if (n == 0) return true;
+#ifdef _WIN32
+  return ::_fseeki64(f, static_cast<long long>(n), SEEK_CUR) == 0;
+#else
   return ::fseeko(f, static_cast<off_t>(n), SEEK_CUR) == 0;
+#endif
 }
 
 bool read_string(std::FILE* f, std::string& out, uint64_t max_len = 256 * 1024) {
