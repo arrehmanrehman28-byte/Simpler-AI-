@@ -68,6 +68,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[mock-llama] " + (fmt % args) + "\n")
+        sys.stderr.flush()
 
     def do_GET(self):
         if self.path == "/health":
@@ -164,8 +165,16 @@ def main():
     p.add_argument("--port", type=int, required=True)
     args, _ = p.parse_known_args()
 
+    class FastHTTPServer(http.server.ThreadingHTTPServer):
+        def server_bind(self):
+            http.server.socketserver.TCPServer.server_bind(self)
+            self.server_name = str(self.server_address[0])
+            self.server_port = int(self.server_address[1])
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    srv = http.server.ThreadingHTTPServer((args.host, args.port), Handler)
+    srv = FastHTTPServer((args.host, args.port), Handler)
+    sys.stderr.write(f"[mock-llama] listening on {args.host}:{args.port}\n")
+    sys.stderr.flush()
     srv.serve_forever()
 
 

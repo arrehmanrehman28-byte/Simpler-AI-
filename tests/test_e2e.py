@@ -70,6 +70,10 @@ def run_cli(bin_path, args, env, check=True):
             if os.path.isfile(lp):
                 with open(lp, "r", encoding="utf-8", errors="replace") as f:
                     extra += f"\n--- {lf} ---\n{f.read()[-400:]}"
+        if sys.platform != "win32":
+            ps = subprocess.run(["ps", "-eo", "pid,ppid,stat,args"], capture_output=True, text=True)
+            lines = [ln for ln in ps.stdout.splitlines() if "simpler" in ln or "mock_llama" in ln]
+            extra += "\n--- ps ---\n" + "\n".join(lines[-8:])
         raise AssertionError(
             f"CLI timed out: {args}\nSTDOUT: {e.stdout!r}\nSTDERR: {e.stderr!r}{extra}"
         ) from None
