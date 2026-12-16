@@ -42,14 +42,17 @@ jobs:
       - name: Build release binary
         run: make -j4 CXX=${{ matrix.cxx }}
 
-      - name: Run unit and E2E tests
+      - name: Run unit tests
+        run: make CXX=${{ matrix.cxx }} test-unit
+
+      - name: Run E2E tests
         run: |
-          if ! make CXX=${{ matrix.cxx }} test > /tmp/test.log 2>&1; then
-            cat /tmp/test.log
-            tail -n 15 /tmp/test.log | tr '\n' ' ' | xargs -0 -I{} echo "::error::{}"
+          if ! make CXX=${{ matrix.cxx }} test-e2e > /tmp/e2e.log 2>&1; then
+            cat /tmp/e2e.log
+            python3 -c 's=open("/tmp/e2e.log").read()[-1200:].replace("%","%25").replace("\r","").replace("\n"," | "); print("::error::"+s)'
             exit 1
           fi
-          cat /tmp/test.log
+          cat /tmp/e2e.log
 
       - name: Verify config.example.yaml
         run: ./simpler info --config config.example.yaml
