@@ -18,4 +18,5 @@ All notable changes to **Simpler AI** are documented here.
 - CLI commands: `run`, `serve`, `ui`, `pull`, `list`, `ps`, `stop`, `rm`, `plan`, `logs`, `info`, `aliases`, with TTY-aware color styling (`NO_COLOR` compliant) and RAM meters.
 - OpenAI-compatible and control REST API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/health`, `/api/models`, `/api/aliases`, `/api/ps`, `/api/system`, `/api/plan`, `/api/pull`, `/api/rm`, `/api/logs`, `/api/load`, `/api/stop`, `/api/shutdown`).
 - YAML configuration (`~/.simpler-ai/config.yaml`) and `SIMPLER_*` environment variable overrides.
-- Unit tests, end-to-end integration tests with a mock `llama-server`, ASan/UBSan support, and GitHub Actions CI.
+- Native **Windows 10/11** support (`simpler.exe`, statically linked PE32+ x64 binary with Win32/Winsock2/Job Object supervision and no extra runtime DLLs) plus `scripts/install-backend.ps1` (CPU and `-Vulkan`).
+- Unit tests, end-to-end integration tests with a mock `llama-server`, ASan/UBSan support, and GitHub Actions CI & Release workflows (Windows, Linux, and macOS).

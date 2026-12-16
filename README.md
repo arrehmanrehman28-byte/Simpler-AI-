@@ -36,9 +36,15 @@ simpler serve (ApiServer + HttpServer, ~1.9 MiB idle RSS, 704 KB binary)
 
 ## Installation
 
-### 1. Build Simpler AI
+### 1. Download a prebuilt release (recommended)
 
-Requires a C++17 compiler (`g++` or `clang++`), `make`, and `python3` (build-time asset embedding and E2E tests)—no external libraries or Node.js required.
+Grab the latest standalone binary directly from **[GitHub Releases](https://github.com/arrehmanrehman28-byte/Simpler-AI-/releases/latest)** (no compiler or extra runtime DLLs required):
+
+- **Windows (x64):** Download `simpler.exe` and `install-backend.ps1` (optional) — verify with `SHA256SUMS.txt`.
+- **Linux (x64):** Download `simpler-linux-x86_64`, then `chmod +x simpler-linux-x86_64 && mv simpler-linux-x86_64 ~/.local/bin/simpler`.
+- **macOS (Apple Silicon):** Download `simpler-macos-arm64`, then `chmod +x simpler-macos-arm64 && mv simpler-macos-arm64 /usr/local/bin/simpler`.
+
+Or build from source (requires a C++17 compiler `g++`/`clang++`, `make`, and `python3` for build-time asset embedding and E2E tests — no external libraries or Node.js required):
 
 ```bash
 git clone https://github.com/arrehmanrehman28-byte/Simpler-AI-.git
@@ -50,8 +56,6 @@ sudo make install   # installs to /usr/local/bin/simpler (or set PREFIX=~/.local
 make windows                                               # uses x86_64-w64-mingw32-g++
 make windows WIN_CXX="zig c++ -target x86_64-windows-gnu"  # or using Zig
 ```
-
-Prebuilt `simpler-windows-x86_64` (`simpler.exe`), `simpler-linux-x86_64`, and `simpler-macos-arm64` binaries are also built and uploaded as downloadable artifacts on every GitHub Actions CI run.
 
 ### 2. Install the `llama-server` backend
 
