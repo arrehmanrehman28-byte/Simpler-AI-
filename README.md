@@ -40,7 +40,7 @@ simpler serve (ApiServer + HttpServer, ~1.9 MiB idle RSS, 704 KB binary)
 
 Grab the latest standalone binary directly from **[GitHub Releases](https://github.com/arrehmanrehman28-byte/Simpler-AI-/releases/latest)** (no compiler or extra runtime DLLs required):
 
-- **Windows (x64):** Download `simpler.exe` (`simpler.exe app` opens the native Windows desktop window; `simpler.exe agent` starts the terminal coding agent; `simpler.exe ui` opens the optional Web Studio) and `install-backend.ps1` — verify with `SHA256SUMS.txt`.
+- **Windows (x64):** Download `simpler.exe` (`simpler.exe app` opens the native Windows desktop coding agent with confirmation dialogs for file/shell tools; `simpler.exe agent` starts the terminal agent; `simpler.exe ui` opens the optional Web Studio) and `install-backend.ps1` — verify with `SHA256SUMS.txt`.
 - **Linux (x64):** Download `simpler-linux-x86_64`, then `chmod +x simpler-linux-x86_64 && mv simpler-linux-x86_64 ~/.local/bin/simpler`.
 - **macOS (Apple Silicon):** Download `simpler-macos-arm64`, then `chmod +x simpler-macos-arm64 && mv simpler-macos-arm64 /usr/local/bin/simpler`.
 
