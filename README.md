@@ -8,7 +8,7 @@ A fast, ultra-lightweight, open-source local LLM runner (inspired by Ollama) foc
 - **Built-in Web Studio:** Clean, offline-safe single-page studio embedded straight into `.rodata` (104 KB raw, zero Node/npm runtime, zero CDN calls). Open at `http://127.0.0.1:11434/` (or `/ui`) via `simpler ui` for streaming Markdown chat (GFM tables, code copy, collapsible `<think>` blocks, saved local conversations, live controls drawer), interactive RAM/context planning, async Hugging Face pulls with a searchable alias catalog, backend logs, dark/light themes, and a pinned live RAM/expiry telemetry card. Disable with `--no-webui` or `server.webui: false`.
 - **Strict RAM control:** Cap RAM (`--max-ram 6GB`) and VRAM (`--max-vram 8GB`), load weights with `mmap` (never `mlock`ed unless asked), monitor live RSS with a watchdog, and automatically unload idle models after 5 minutes (configurable via `--keep-alive`).
 - **Peak intelligence inside your budget:** Reads the real GGUF v2/v3 header in <1 ms (zero weights loaded) to calculate exact KV-cache memory per token, maximize `n_ctx` and GPU layer offload (`n_gpu_layers`), auto-select KV-cache quantization (`f16` → `q8_0` → `q4_0`) with Flash Attention when tight, enable embedded Jinja chat templates (`--jinja`), and apply model-family sampling defaults (Llama 3, Qwen 2.5/3, DeepSeek-R1, Gemma, Phi, Mistral, SmolLM2).
-- **Simple UX + OpenAI-compatible API:** Clean, ANSI-polished CLI (`NO_COLOR` & TTY aware: `simpler run`, `ui`, `pull`, `list`, `ps`, `stop`, `plan`, `logs`) plus `http://127.0.0.1:11434/v1/chat/completions` (streaming SSE and non-streaming JSON).
+- **Simple UX + OpenAI-compatible API:** Clean, ANSI-polished CLI (`NO_COLOR` & TTY aware: `simpler app`/`agent`, `run`, `ui`, `pull`, `list`, `ps`, `stop`, `plan`, `logs`) plus `http://127.0.0.1:11434/v1/chat/completions` (streaming SSE and non-streaming JSON). The standalone `app`/`agent` terminal workspace can propose project file reads/writes, directory listings, literal search, Git status/diff inspection, shell commands, and PC status/open actions; each proposed tool call requires interactive approval, write previews show the existing and proposed contents, and overwritten files receive a timestamped backup. Project file tools are confined to the current working directory.
 
 ## Architecture
 
@@ -40,7 +40,7 @@ simpler serve (ApiServer + HttpServer, ~1.9 MiB idle RSS, 704 KB binary)
 
 Grab the latest standalone binary directly from **[GitHub Releases](https://github.com/arrehmanrehman28-byte/Simpler-AI-/releases/latest)** (no compiler or extra runtime DLLs required):
 
-- **Windows (x64):** Download `simpler.exe` (double-click to open Web Studio in your browser, or run from PowerShell/`cmd`) and `install-backend.ps1` — verify with `SHA256SUMS.txt`.
+- **Windows (x64):** Download `simpler.exe` (`simpler.exe app` opens the native Windows desktop window; `simpler.exe agent` starts the terminal coding agent; `simpler.exe ui` opens the optional Web Studio) and `install-backend.ps1` — verify with `SHA256SUMS.txt`.
 - **Linux (x64):** Download `simpler-linux-x86_64`, then `chmod +x simpler-linux-x86_64 && mv simpler-linux-x86_64 ~/.local/bin/simpler`.
 - **macOS (Apple Silicon):** Download `simpler-macos-arm64`, then `chmod +x simpler-macos-arm64 && mv simpler-macos-arm64 /usr/local/bin/simpler`.
 
@@ -89,6 +89,12 @@ simpler pull llama3.2:3b
 
 # Dry-run the Smart Memory Manager before loading
 simpler plan llama3.2:3b --max-ram 6GB
+
+# Open the native desktop app on Windows (Linux/macOS use the terminal workspace)
+simpler app
+
+# Coding-agent terminal workspace with approval-gated project and shell tools
+simpler agent
 
 # Chat interactively (auto-starts daemon, unloads after 5m idle)
 simpler run llama3.2:3b --max-ram 6GB

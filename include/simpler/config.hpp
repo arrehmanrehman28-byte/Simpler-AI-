@@ -15,11 +15,15 @@ struct Config {
   std::string home_dir;
   std::string models_dir;
   std::string config_path;
+  std::string providers_path;
+  std::string screenshots_dir;
 
   // HTTP server.
   std::string host = "127.0.0.1";
   uint16_t port = 11434;
-  bool webui = true; // serve built-in embedded Web Studio on / and /ui
+  bool webui = true;       // serve built-in embedded Web Studio on / and /ui
+  std::string api_key;     // optional Bearer / X-API-Key protecting /v1/* and /api/*
+  bool pc_control = true;  // allow loopback-only /api/pc/* desktop control endpoints
 
   // Memory limits and unloading.
   uint64_t max_ram_bytes = 0;           // 0 = auto (available RAM - os_reserve)
@@ -55,6 +59,8 @@ struct Config {
   bool apply_yaml(const std::string& yaml_text, std::string& err);
   // Apply SIMPLER_* environment variable overrides.
   bool apply_env(std::string& err);
+  // Persist current editable settings to config_path as clean YAML.
+  bool save_yaml(std::string& err) const;
 
   // Locate llama-server binary using backend_path, home/bin, PATH, and common dirs.
   std::string resolve_backend() const;

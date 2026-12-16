@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -260,7 +262,7 @@ void init_platform() {
 #endif
 }
 
-static std::string user_home_dir() {
+static std::string user_home_dir_impl() {
 #ifdef _WIN32
   if (const char* h = std::getenv("USERPROFILE"); h && *h) return h;
   const char* drv = std::getenv("HOMEDRIVE");
@@ -430,6 +432,72 @@ std::string sanitize_filename(const std::string& name) {
   while (!out.empty() && out.front() == '.') out.erase(out.begin());
   if (out.empty()) out = "model.gguf";
   return out;
+}
+
+std::string sanitize_id(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char c : raw) {
+    if (std::isalnum(c) || c == '-' || c == '_') {
+      out.push_back(static_cast<char>(std::tolower(c)));
+    } else if (c == ' ' || c == '.') {
+      if (!out.empty() && out.back() != '-') out.push_back('-');
+    }
+  }
+  while (!out.empty() && out.back() == '-') out.pop_back();
+  if (out.size() > 48) out.resize(48);
+  return out;
+}
+
+std::string user_home_dir() {
+  return user_home_dir_impl();
+}
+
+std::string unique_temp_token() {
+  static std::atomic<uint64_t> seq{0};
+  uint64_t n = ++seq;
+  uint64_t t = static_cast<uint64_t>(unix_now_sec());
+  uint64_t m = static_cast<uint64_t>(monotonic_ms());
+  uint64_t p = static_cast<uint64_t>(current_pid());
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "%llx-%llx-%llx-%llx",
+                static_cast<unsigned long long>(p),
+                static_cast<unsigned long long>(t),
+                static_cast<unsigned long long>(m),
+                static_cast<unsigned long long>(n));
+  return buf;
+}
+
+bool constant_time_equals(const std::string& a, const std::string& b) {
+  const size_t max_len = std::max(a.size(), b.size());
+  volatile unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
+  for (size_t i = 0; i < max_len; ++i) {
+    unsigned char ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+    unsigned char cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+    diff = static_cast<unsigned char>(diff | (ca ^ cb));
+  }
+  return diff == 0;
+}
+
+std::string mask_secret(const std::string& secret) {
+  if (secret.empty()) return "";
+  if (secret.size() <= 6) return "••••";
+  if (secret.size() <= 10) return secret.substr(0, 2) + "••••" + secret.substr(secret.size() - 2);
+  return secret.substr(0, 4) + "••••" + secret.substr(secret.size() - 4);
+}
+
+bool is_safe_http_url(const std::string& url) {
+  if (url.size() < 10 || url.size() > 2048) return false;
+  std::string low = to_lower(url);
+  if (!starts_with(low, "http://") && !starts_with(low, "https://")) return false;
+  for (unsigned char c : url) {
+    if (c <= 0x20 || c == 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '`') {
+      return false;
+    }
+  }
+  size_t host_start = starts_with(low, "https://") ? 8 : 7;
+  if (host_start >= url.size() || url[host_start] == '/' || url[host_start] == ':') return false;
+  return true;
 }
 
 int64_t unix_now_sec() {
@@ -709,11 +777,26 @@ bool win32_spawn_process(const std::vector<std::string>& argv,
 }
 #endif
 
-int run_command_capture(const std::vector<std::string>& argv,
-                        std::string& stdout_out,
-                        int timeout_ms) {
-  stdout_out.clear();
+int run_command_io(const std::vector<std::string>& argv,
+                   const std::string* stdin_data,
+                   std::string* stdout_out,
+                   bool merge_stderr,
+                   int timeout_ms,
+                   size_t max_bytes,
+                   const OutputChunkCallback& on_chunk,
+                   bool* timed_out_out) {
+  if (stdout_out) stdout_out->clear();
+  if (timed_out_out) *timed_out_out = false;
   if (argv.empty()) return -1;
+
+  auto emit = [&](const char* data, size_t len) -> bool {
+    if (stdout_out && stdout_out->size() < max_bytes) {
+      size_t take = std::min(len, max_bytes - stdout_out->size());
+      stdout_out->append(data, take);
+    }
+    if (on_chunk) return on_chunk(data, len);
+    return true;
+  };
 
 #ifdef _WIN32
   std::string exe = find_executable(argv[0]);
@@ -728,27 +811,59 @@ int run_command_capture(const std::vector<std::string>& argv,
   if (!::CreatePipe(&rd, &wr, &sa, 0)) return -1;
   ::SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
 
-  HANDLE nul_in = static_cast<HANDLE>(win32_open_inherit_file("NUL", false, false));
-  HANDLE nul_err = static_cast<HANDLE>(win32_open_inherit_file("NUL", true, false));
+  HANDLE in_rd = nullptr, in_wr = nullptr;
+  HANDLE nul_in = nullptr;
+  if (stdin_data != nullptr) {
+    if (!::CreatePipe(&in_rd, &in_wr, &sa, 0)) {
+      ::CloseHandle(rd);
+      ::CloseHandle(wr);
+      return -1;
+    }
+    ::SetHandleInformation(in_wr, HANDLE_FLAG_INHERIT, 0);
+  } else {
+    nul_in = static_cast<HANDLE>(win32_open_inherit_file("NUL", false, false));
+  }
+  HANDLE nul_err = merge_stderr ? nullptr
+                                : static_cast<HANDLE>(win32_open_inherit_file("NUL", true, false));
 
   void* proc_v = nullptr;
   void* thread_v = nullptr;
   unsigned long child_pid = 0, werr = 0;
-  bool ok = win32_spawn_process(resolved, nul_in, wr, nul_err, CREATE_NO_WINDOW,
+  bool ok = win32_spawn_process(resolved, in_rd ? in_rd : nul_in, wr,
+                                merge_stderr ? wr : nul_err, CREATE_NO_WINDOW,
                                 proc_v, thread_v, child_pid, werr);
   ::CloseHandle(wr);
+  if (in_rd) ::CloseHandle(in_rd);
   if (nul_in) ::CloseHandle(nul_in);
   if (nul_err) ::CloseHandle(nul_err);
   if (!ok) {
     ::CloseHandle(rd);
+    if (in_wr) ::CloseHandle(in_wr);
     return -1;
   }
   HANDLE h_proc = static_cast<HANDLE>(proc_v);
   ::CloseHandle(static_cast<HANDLE>(thread_v));
 
-  const int64_t deadline = monotonic_ms() + timeout_ms;
-  constexpr size_t kMaxCapture = 4 * kMiB;
+  std::thread stdin_writer;
+  if (in_wr) {
+    stdin_writer = std::thread([in_wr, stdin_data]() {
+      const char* p = stdin_data->data();
+      size_t rem = stdin_data->size();
+      while (rem > 0) {
+        DWORD chunk = static_cast<DWORD>(std::min<size_t>(rem, 16384));
+        DWORD wrote = 0;
+        if (!::WriteFile(in_wr, p, chunk, &wrote, nullptr) || wrote == 0) break;
+        p += wrote;
+        rem -= wrote;
+      }
+      ::CloseHandle(in_wr);
+    });
+  }
+
+  const bool has_deadline = timeout_ms > 0;
+  const int64_t deadline = has_deadline ? (monotonic_ms() + timeout_ms) : 0;
   bool timed_out = false;
+  bool aborted = false;
   char buf[4096];
 
   while (true) {
@@ -757,9 +872,9 @@ int run_command_capture(const std::vector<std::string>& argv,
       DWORD want = static_cast<DWORD>(std::min<size_t>(avail, sizeof(buf)));
       DWORD got = 0;
       if (::ReadFile(rd, buf, want, &got, nullptr) && got > 0) {
-        if (stdout_out.size() < kMaxCapture) {
-          size_t take = std::min(static_cast<size_t>(got), kMaxCapture - stdout_out.size());
-          stdout_out.append(buf, take);
+        if (!emit(buf, static_cast<size_t>(got))) {
+          aborted = true;
+          break;
         }
         continue;
       }
@@ -769,24 +884,28 @@ int run_command_capture(const std::vector<std::string>& argv,
       while (::PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
         DWORD got = 0;
         if (!::ReadFile(rd, buf, sizeof(buf), &got, nullptr) || got == 0) break;
-        if (stdout_out.size() < kMaxCapture) {
-          size_t take = std::min(static_cast<size_t>(got), kMaxCapture - stdout_out.size());
-          stdout_out.append(buf, take);
+        if (!emit(buf, static_cast<size_t>(got))) {
+          aborted = true;
+          break;
         }
       }
       break;
     }
-    if (monotonic_ms() >= deadline) {
+    if (has_deadline && monotonic_ms() >= deadline) {
       timed_out = true;
       break;
     }
-    sleep_ms(10);
+    sleep_ms(5);
   }
   ::CloseHandle(rd);
 
-  if (timed_out) {
+  if (timed_out || aborted) {
     ::TerminateProcess(h_proc, 1);
     ::WaitForSingleObject(h_proc, 2000);
+  }
+  if (stdin_writer.joinable()) stdin_writer.join();
+  if (timed_out || aborted) {
+    if (timed_out_out) *timed_out_out = timed_out;
     ::CloseHandle(h_proc);
     return -1;
   }
@@ -795,83 +914,151 @@ int run_command_capture(const std::vector<std::string>& argv,
   ::CloseHandle(h_proc);
   return static_cast<int>(code);
 #else
+#ifdef SIGPIPE
+  static std::once_flag sigpipe_once;
+  std::call_once(sigpipe_once, []() { ::signal(SIGPIPE, SIG_IGN); });
+#endif
   std::vector<char*> cargs;
   cargs.reserve(argv.size() + 1);
   for (const auto& a : argv) cargs.push_back(const_cast<char*>(a.c_str()));
   cargs.push_back(nullptr);
 
-  int pipefd[2];
-  if (::pipe(pipefd) != 0) return -1;
+  int out_pipe[2] = {-1, -1};
+  int in_pipe[2] = {-1, -1};
+  if (::pipe(out_pipe) != 0) return -1;
+  if (stdin_data != nullptr && ::pipe(in_pipe) != 0) {
+    ::close(out_pipe[0]);
+    ::close(out_pipe[1]);
+    return -1;
+  }
 
   pid_t pid = ::fork();
   if (pid < 0) {
-    ::close(pipefd[0]);
-    ::close(pipefd[1]);
+    ::close(out_pipe[0]);
+    ::close(out_pipe[1]);
+    if (in_pipe[0] >= 0) { ::close(in_pipe[0]); ::close(in_pipe[1]); }
     return -1;
   }
   if (pid == 0) {
     ::setsid();
-    ::close(pipefd[0]);
-    ::dup2(pipefd[1], STDOUT_FILENO);
-    ::close(pipefd[1]);
+    ::close(out_pipe[0]);
+    ::dup2(out_pipe[1], STDOUT_FILENO);
+    if (merge_stderr) ::dup2(out_pipe[1], STDERR_FILENO);
+    ::close(out_pipe[1]);
+    if (in_pipe[0] >= 0) {
+      ::close(in_pipe[1]);
+      ::dup2(in_pipe[0], STDIN_FILENO);
+      ::close(in_pipe[0]);
+    }
     int devnull = ::open("/dev/null", O_RDWR);
     if (devnull >= 0) {
-      ::dup2(devnull, STDIN_FILENO);
-      ::dup2(devnull, STDERR_FILENO);
+      if (in_pipe[0] < 0) ::dup2(devnull, STDIN_FILENO);
+      if (!merge_stderr) ::dup2(devnull, STDERR_FILENO);
       ::close(devnull);
     }
     ::execvp(cargs[0], cargs.data());
     ::_exit(127);
   }
 
-  ::close(pipefd[1]);
-  int flags = ::fcntl(pipefd[0], F_GETFL, 0);
-  if (flags >= 0) ::fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+  ::close(out_pipe[1]);
+  if (in_pipe[0] >= 0) ::close(in_pipe[0]);
 
-  const int64_t deadline = monotonic_ms() + timeout_ms;
-  constexpr size_t kMaxCapture = 4 * kMiB;
+  auto set_nb = [](int fd) {
+    int f = ::fcntl(fd, F_GETFL, 0);
+    if (f >= 0) ::fcntl(fd, F_SETFL, f | O_NONBLOCK);
+  };
+  set_nb(out_pipe[0]);
+  size_t stdin_pos = 0;
+  if (in_pipe[1] >= 0) {
+    if (stdin_data->empty()) {
+      ::close(in_pipe[1]);
+      in_pipe[1] = -1;
+    } else {
+      set_nb(in_pipe[1]);
+    }
+  }
+
+  const bool has_deadline = timeout_ms > 0;
+  const int64_t deadline = has_deadline ? (monotonic_ms() + timeout_ms) : 0;
   bool timed_out = false;
+  bool aborted = false;
   char buf[4096];
 
   while (true) {
-    int rem = static_cast<int>(deadline - monotonic_ms());
-    if (rem <= 0) {
-      timed_out = true;
-      break;
+    int wait_ms = 200;
+    if (has_deadline) {
+      int rem = static_cast<int>(deadline - monotonic_ms());
+      if (rem <= 0) {
+        timed_out = true;
+        break;
+      }
+      wait_ms = std::min(wait_ms, rem);
     }
-    struct pollfd pfd{pipefd[0], POLLIN, 0};
-    int rc = ::poll(&pfd, 1, rem);
+    struct pollfd pfds[2];
+    nfds_t nfds = 0;
+    pfds[nfds++] = {out_pipe[0], POLLIN, 0};
+    int in_idx = -1;
+    if (in_pipe[1] >= 0) {
+      in_idx = static_cast<int>(nfds);
+      pfds[nfds++] = {in_pipe[1], POLLOUT, 0};
+    }
+    int rc = ::poll(pfds, nfds, wait_ms);
     if (rc < 0) {
       if (errno == EINTR) continue;
       break;
     }
-    if (rc == 0) {
-      timed_out = true;
-      break;
-    }
-    ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
-    if (n > 0) {
-      if (stdout_out.size() < kMaxCapture) {
-        size_t take = std::min(static_cast<size_t>(n), kMaxCapture - stdout_out.size());
-        stdout_out.append(buf, take);
+    if (rc == 0) continue;
+
+    if (in_idx >= 0 && (pfds[in_idx].revents & (POLLOUT | POLLERR | POLLHUP))) {
+      size_t rem = stdin_data->size() - stdin_pos;
+      ssize_t wn = ::write(in_pipe[1], stdin_data->data() + stdin_pos, rem);
+      if (wn > 0) {
+        stdin_pos += static_cast<size_t>(wn);
+        if (stdin_pos >= stdin_data->size()) {
+          ::close(in_pipe[1]);
+          in_pipe[1] = -1;
+        }
+      } else if (wn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        // retry on next poll
+      } else {
+        ::close(in_pipe[1]);
+        in_pipe[1] = -1;
       }
-    } else if (n == 0) {
-      break;
-    } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-      break;
+    }
+
+    if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
+      if (n > 0) {
+        if (!emit(buf, static_cast<size_t>(n))) {
+          aborted = true;
+          break;
+        }
+      } else if (n == 0) {
+        break;
+      } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        break;
+      }
     }
   }
-  ::close(pipefd[0]);
+  ::close(out_pipe[0]);
+  if (in_pipe[1] >= 0) ::close(in_pipe[1]);
 
-  if (timed_out) {
+  if (timed_out || aborted) {
     ::kill(-pid, SIGKILL);
   }
   int status = 0;
   while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-  if (timed_out) return -1;
+  if (timed_out_out) *timed_out_out = timed_out;
+  if (timed_out || aborted) return -1;
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   return -1;
 #endif
+}
+
+int run_command_capture(const std::vector<std::string>& argv,
+                        std::string& stdout_out,
+                        int timeout_ms) {
+  return run_command_io(argv, nullptr, &stdout_out, false, timeout_ms, 4 * kMiB, nullptr, nullptr);
 }
 
 std::string find_executable(const std::string& name) {

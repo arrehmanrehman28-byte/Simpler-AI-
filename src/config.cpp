@@ -118,6 +118,10 @@ bool set_key(Config& cfg, const std::string& section, const std::string& key,
     cfg.port = static_cast<uint16_t>(p);
   } else if (k == "webui") {
     if (!parse_bool(val, cfg.webui)) { err = "invalid webui: " + val; return false; }
+  } else if (k == "api_key") {
+    cfg.api_key = val;
+  } else if (k == "pc_control") {
+    if (!parse_bool(val, cfg.pc_control)) { err = "invalid pc_control: " + val; return false; }
   } else if (k == "max_ram") {
     auto b = parse_bytes(val);
     if (!b) { err = "invalid max_ram: " + val; return false; }
@@ -220,6 +224,8 @@ Config Config::defaults() {
   c.home_dir = default_home_dir();
   c.models_dir = c.home_dir + "/models";
   c.config_path = c.home_dir + "/config.yaml";
+  c.providers_path = c.home_dir + "/providers.json";
+  c.screenshots_dir = c.home_dir + "/screenshots";
   return c;
 }
 
@@ -283,6 +289,8 @@ bool Config::apply_env(std::string& err) {
       {"SIMPLER_HOST", "host"},
       {"SIMPLER_PORT", "port"},
       {"SIMPLER_WEBUI", "webui"},
+      {"SIMPLER_API_KEY", "api_key"},
+      {"SIMPLER_PC_CONTROL", "pc_control"},
       {"SIMPLER_MAX_RAM", "max_ram"},
       {"SIMPLER_MAX_VRAM", "max_vram"},
       {"SIMPLER_OS_RESERVE", "os_reserve"},
@@ -346,6 +354,64 @@ bool Config::load(const std::string& explicit_config_path, Config& out, std::str
   return true;
 }
 
+namespace {
+std::string yaml_quote(const std::string& s) {
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '\\' || c == '"') { out.push_back('\\'); out.push_back(c); }
+    else if (c == '\n') out += "\\n";
+    else if (c == '\t') out += "\\t";
+    else if (c != '\r') out.push_back(c);
+  }
+  out.push_back('"');
+  return out;
+}
+} // namespace
+
+bool Config::save_yaml(std::string& err) const {
+  if (!ensure_dir(home_dir, err)) return false;
+  std::ostringstream os;
+  os << "# Simpler AI configuration (saved by Simpler AI v" << kVersion << ")\n\n"
+     << "server:\n"
+     << "  host: " << yaml_quote(host) << "\n"
+     << "  port: " << port << "\n"
+     << "  webui: " << (webui ? "true" : "false") << "\n"
+     << "  pc_control: " << (pc_control ? "true" : "false") << "\n";
+  if (!api_key.empty()) {
+    os << "  api_key: " << yaml_quote(api_key) << "\n";
+  }
+  os << "\nmemory:\n"
+     << "  max_ram: " << (max_ram_bytes > 0 ? yaml_quote(std::to_string(max_ram_bytes / kMiB) + "MB") : "\"auto\"") << "\n"
+     << "  max_vram: " << (max_vram_bytes > 0 ? yaml_quote(std::to_string(max_vram_bytes / kMiB) + "MB") : "\"auto\"") << "\n"
+     << "  os_reserve: " << yaml_quote(std::to_string(os_reserve_bytes / kMiB) + "MB") << "\n"
+     << "  vram_reserve: " << yaml_quote(std::to_string(vram_reserve_bytes / kMiB) + "MB") << "\n"
+     << "  keep_alive: " << (keep_alive_sec > 0 ? yaml_quote(std::to_string(keep_alive_sec) + "s") : "\"never\"") << "\n"
+     << "  strict_ram: " << (strict_ram ? "true" : "false") << "\n"
+     << "  mmap: " << (use_mmap ? "true" : "false") << "\n"
+     << "  mlock: " << (use_mlock ? "true" : "false") << "\n"
+     << "\ninference:\n"
+     << "  backend_path: " << yaml_quote(backend_path) << "\n"
+     << "  ctx_size: " << ctx_size << "\n"
+     << "  max_auto_ctx: " << max_auto_ctx << "\n"
+     << "  min_ctx: " << min_ctx << "\n"
+     << "  kv_cache_k: " << yaml_quote(kv_cache_k) << "\n"
+     << "  kv_cache_v: " << yaml_quote(kv_cache_v) << "\n"
+     << "  flash_attn: " << yaml_quote(flash_attn) << "\n"
+     << "  gpu_layers: " << gpu_layers << "\n"
+     << "  threads: " << threads << "\n"
+     << "  parallel: " << parallel << "\n"
+     << "  batch_size: " << batch_size << "\n"
+     << "\nmodels:\n"
+     << "  dir: " << yaml_quote(models_dir) << "\n";
+  if (!custom_aliases.empty()) {
+    os << "\naliases:\n";
+    for (const auto& [k, v] : custom_aliases) {
+      os << "  " << k << ": " << yaml_quote(v) << "\n";
+    }
+  }
+  return write_file_atomic(config_path, os.str(), err);
+}
+
 std::string Config::resolve_backend() const {
   if (!backend_path.empty()) {
     return find_executable(backend_path);
@@ -382,6 +448,9 @@ Json Config::to_json() const {
   j["host"] = host;
   j["port"] = static_cast<int>(port);
   j["webui"] = webui;
+  j["has_api_key"] = !api_key.empty();
+  j["api_key_masked"] = mask_secret(api_key);
+  j["pc_control"] = pc_control;
   j["max_ram_bytes"] = static_cast<int64_t>(max_ram_bytes);
   j["max_vram_bytes"] = static_cast<int64_t>(max_vram_bytes);
   j["os_reserve_bytes"] = static_cast<int64_t>(os_reserve_bytes);

@@ -330,6 +330,8 @@ const char* http_status_text(int status) {
     case 202: return "Accepted";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
@@ -391,8 +393,8 @@ void HttpWriter::send_bytes(int status, const std::string& content_type,
                     "X-Content-Type-Options: nosniff\r\n"
                     "Referrer-Policy: no-referrer\r\n"
                     "Access-Control-Allow-Origin: *\r\n"
-                    "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
-                    "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+                    "Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key\r\n"
+                    "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
                     "Connection: close\r\n\r\n";
   if (write_all(hdr.data(), hdr.size()) && data && len > 0) {
     write_all(data, len);
@@ -640,7 +642,8 @@ HttpResponse http_request(const std::string& host,
                           const std::string& target,
                           const std::string& body,
                           const std::string& content_type,
-                          int timeout_ms) {
+                          int timeout_ms,
+                          const std::map<std::string, std::string>& extra_headers) {
   HttpResponse resp;
   FdGuard fg{connect_tcp(host, port, std::min(timeout_ms, 5000), resp.error)};
   if (!is_valid_socket(fg.fd)) return resp;
@@ -652,6 +655,16 @@ HttpResponse http_request(const std::string& host,
   if (!body.empty() || method == "POST" || method == "PUT") {
     req += "Content-Type: " + content_type + "\r\n"
            "Content-Length: " + std::to_string(body.size()) + "\r\n";
+  }
+  for (const auto& h : extra_headers) {
+    bool valid_name = !h.first.empty() && h.first.size() <= 64;
+    for (unsigned char c : h.first) {
+      if (!(std::isalnum(c) || c == '-')) valid_name = false;
+    }
+    bool valid_value = h.second.size() <= 8192 &&
+                       h.second.find('\r') == std::string::npos &&
+                       h.second.find('\n') == std::string::npos;
+    if (valid_name && valid_value) req += h.first + ": " + h.second + "\r\n";
   }
   req += "\r\n";
   if (!send_all(fg.fd, req.data(), req.size()) ||

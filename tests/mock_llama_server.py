@@ -14,6 +14,23 @@ DEMO_MODE = os.environ.get("SIMPLER_MOCK_DEMO") == "1"
 
 def build_demo_reply(prompt: str, model: str, temp) -> tuple[str, str]:
     low = prompt.lower()
+    if "calculator" in low or "open " in low and ("pc" in low or "app" in low or "notepad" in low):
+        target = "notepad" if "notepad" in low else "calculator"
+        return (
+            f"Proposing a safe PC action to launch {target}.",
+            f"Sure! Click **Run** below to open **{target.title()}** on your PC:\n\n"
+            "```pc-action\n"
+            f'{{"action": "open_app", "target": "{target}"}}\n'
+            "```",
+        )
+    if "pc status" in low or "check my pc" in low or "cpu" in low and "ram" in low:
+        return (
+            "Proposing a read-only PC status check action.",
+            "Let me inspect your PC's live CPU, RAM, and disk status — click **Run** below:\n\n"
+            "```pc-action\n"
+            '{"action": "system_info"}\n'
+            "```",
+        )
     if "kv-cache" in low or "q8_0" in low:
         return (
             "Checking ggml block layouts: f16 uses 2 B/el, q8_0 uses 34 B per 32 elems, q4_0 uses 18 B per 32 elems.",
@@ -90,6 +107,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         messages = req.get("messages", [])
         last_user = messages[-1]["content"] if messages else req.get("prompt", "")
         model = req.get("model", "mock")
+        if self.path == "/v1/embeddings":
+            inp = req.get("input", "")
+            items = inp if isinstance(inp, list) else [inp]
+            data = [
+                {"object": "embedding", "index": i, "embedding": [0.125, -0.25, 0.5, float(len(str(t)) % 7) / 10.0]}
+                for i, t in enumerate(items)
+            ]
+            body = json.dumps({"object": "list", "model": model, "data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         reasoning = ""
         if DEMO_MODE:
             reasoning, reply = build_demo_reply(last_user, model, req.get("temperature"))

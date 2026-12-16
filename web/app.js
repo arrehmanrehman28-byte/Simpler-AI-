@@ -4,6 +4,7 @@
   const STORAGE_CHATS = "simpler_ai_chats_v1";
   const STORAGE_THEME = "simpler_ai_theme_v1";
   const STORAGE_SETTINGS = "simpler_ai_settings_v1";
+  const STORAGE_API_KEY = "simpler_ai_api_key_v1";
 
   const state = {
     view: "chat",
@@ -246,6 +247,8 @@
   // --- API client (relative URLs for proxy/preview compatibility) ---
   async function api(method, path, body) {
     const opts = { method, headers: { Accept: "application/json" } };
+    const apiKey = sessionStorage.getItem(STORAGE_API_KEY) || "";
+    if (apiKey) opts.headers["Authorization"] = `Bearer ${apiKey}`;
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
@@ -253,6 +256,15 @@
     const res = await fetch(path, opts);
     let data = null;
     try { data = await res.json(); } catch { data = null; }
+    if (res.status === 401 && !window.__simplerAuthPrompting) {
+      window.__simplerAuthPrompting = true;
+      const entered = window.prompt("This Simpler AI server requires an API key. Enter it for this browser session:");
+      window.__simplerAuthPrompting = false;
+      if (entered) {
+        sessionStorage.setItem(STORAGE_API_KEY, entered.trim());
+        return api(method, path, body);
+      }
+    }
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status}`;
       throw new Error(msg);

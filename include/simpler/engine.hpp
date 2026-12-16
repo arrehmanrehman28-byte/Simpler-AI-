@@ -99,6 +99,13 @@ public:
   // Snapshot of the currently running model (with freshly sampled RSS).
   std::optional<RunningModel> status() const;
 
+  // Update default runtime configuration for subsequent model loads.
+  void update_config(const Config& cfg) {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&]() { return !loading_; });
+    cfg_ = cfg;
+  }
+
   static uint64_t read_process_rss(ProcessId pid);
 
 private:

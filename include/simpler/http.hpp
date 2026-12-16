@@ -92,7 +92,8 @@ HttpResponse http_request(const std::string& host,
                           const std::string& target,
                           const std::string& body = "",
                           const std::string& content_type = "application/json",
-                          int timeout_ms = 30000);
+                          int timeout_ms = 30000,
+                          const std::map<std::string, std::string>& extra_headers = {});
 
 // Streaming HTTP/1.1 POST client (for SSE). Invokes on_headers once headers arrive,
 // then on_chunk for each body slice as received (de-chunked automatically).

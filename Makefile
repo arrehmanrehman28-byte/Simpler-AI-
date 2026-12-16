@@ -6,7 +6,7 @@ PYTHON   ?= python3
 
 ifeq ($(OS),Windows_NT)
   EXE      := .exe
-  LDFLAGS  ?= -static -pthread -lws2_32 -lpsapi -lshell32
+  LDFLAGS  ?= -static -pthread -lws2_32 -lpsapi -lshell32 -luser32
 else
   EXE      :=
   LDFLAGS  ?= -pthread
@@ -21,7 +21,7 @@ BUILD     := build
 WIN_BUILD := build-win
 WIN_CXX   ?= x86_64-w64-mingw32-g++
 WIN_FLAGS ?= -O2 -s -static -Wall -Wextra -Wpedantic -pthread
-WIN_LIBS  ?= -lws2_32 -lpsapi -lshell32
+WIN_LIBS  ?= -lws2_32 -lpsapi -lshell32 -luser32
 
 LIB_SRCS := \
 	src/json.cpp \
@@ -32,6 +32,7 @@ LIB_SRCS := \
 	src/optimizer.cpp \
 	src/registry.cpp \
 	src/http.cpp \
+	src/pc_control.cpp \
 	src/engine.cpp \
 	src/server.cpp
 

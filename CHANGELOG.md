@@ -2,6 +2,18 @@
 
 All notable changes to **Simpler AI** are documented here.
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- Optional Bearer / `X-API-Key` authentication for API routes, masked API-key reporting, runtime configuration updates, version/model-detail endpoints, daemon/backend log selection, and OpenAI-compatible embeddings.
+- External OpenAI-compatible providers stored locally in `~/.simpler-ai/providers.json`; keys are masked in responses and never placed in curl arguments. Requests support non-streaming JSON and streaming SSE through `api:<provider>/<model>` model IDs.
+- Cross-platform PC-control API for status, launch, volume, processes, files, clipboard, screenshots, power, and command execution. Privileged actions require explicit confirmation, controls can be disabled, and controller endpoints are loopback-restricted.
+- Async one-click llama.cpp backend installation endpoint, mock embeddings and PC-action demo responses, API-key session prompt, and refined reduced-motion-aware visual styling.
+
+### Security
+- API-key-protected server routes remain optional for backward compatibility. Health and static Web Studio delivery remain available without a key.
+- PC control, provider management, configuration writes, and backend installation are localhost-only; power, process termination, and command execution require explicit confirmation.
+
 ## [0.1.1] - 2026-12-16
 
 ### Fixed

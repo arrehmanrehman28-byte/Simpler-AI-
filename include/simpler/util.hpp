@@ -2,13 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace simpler {
 
-constexpr const char* kVersion = "0.1.1";
+constexpr const char* kVersion = "0.2.0";
 constexpr uint64_t kKiB = 1024ULL;
 constexpr uint64_t kMiB = 1024ULL * 1024ULL;
 constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
@@ -45,6 +46,14 @@ bool read_file_text(const std::string& path, std::string& out);
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& err);
 std::string tail_file(const std::string& path, size_t max_lines);
 std::string sanitize_filename(const std::string& name);
+std::string sanitize_id(const std::string& raw);
+std::string user_home_dir();
+std::string unique_temp_token();
+
+// Security & validation helpers.
+bool constant_time_equals(const std::string& a, const std::string& b);
+std::string mask_secret(const std::string& secret);
+bool is_safe_http_url(const std::string& url);
 
 // Time helpers.
 int64_t unix_now_sec();
@@ -57,10 +66,19 @@ std::string sha256_string(const std::string& s);
 bool sha256_file(const std::string& path, std::string& hex_out, std::string& err);
 
 // Process and network helpers (no shell invocation).
-// Returns process exit code, or -1 on spawn error / timeout.
+// Returns process exit code, or -1 on spawn error / timeout / abort.
+using OutputChunkCallback = std::function<bool(const char* data, size_t len)>;
 int run_command_capture(const std::vector<std::string>& argv,
                         std::string& stdout_out,
                         int timeout_ms = 3000);
+int run_command_io(const std::vector<std::string>& argv,
+                   const std::string* stdin_data,
+                   std::string* stdout_out,
+                   bool merge_stderr = false,
+                   int timeout_ms = 10000,
+                   size_t max_bytes = 4 * kMiB,
+                   const OutputChunkCallback& on_chunk = nullptr,
+                   bool* timed_out_out = nullptr);
 std::string find_executable(const std::string& name);
 uint16_t pick_free_loopback_port();
 std::string self_executable_path();

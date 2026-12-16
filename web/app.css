@@ -1287,3 +1287,23 @@ input[type="range"] {
   .model-select { min-width: 140px; max-width: 190px; }
   .composer-hint { display: none; }
 }
+
+/* v0.2.0 visual refinement: softer surfaces, clearer focus, responsive motion. */
+:root {
+  --radius-sm: 8px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+  --shadow-md: 0 18px 48px rgba(0, 0, 0, .34);
+}
+body { background-image: radial-gradient(ellipse at 78% -12%, rgba(16,185,129,.075), transparent 38%); }
+.sidebar { background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(18px); }
+.topbar { background: color-mix(in srgb, var(--bg) 84%, transparent); backdrop-filter: blur(18px); }
+.btn, .nav-item, .starter-chip, .alias-card, .card { transition: background-color .18s ease, border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+.btn:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card { border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+.card:hover { border-color: var(--border-strong); }
+.composer { border-radius: 18px; box-shadow: 0 12px 36px rgba(0,0,0,.17); }
+.starter-chip:hover, .alias-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+.status-dot.busy::after { content: ""; position: absolute; inset: -4px; border: 1px solid var(--accent); border-radius: 50%; animation: pulse-ring 1.6s ease-out infinite; }
+@keyframes pulse-ring { 0% { transform: scale(.7); opacity: .8; } 100% { transform: scale(1.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
