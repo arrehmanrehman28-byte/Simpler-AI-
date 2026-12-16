@@ -372,6 +372,12 @@ bool Engine::spawn_and_wait(const std::string& name,
   out_err = "timed out waiting for llama-server to become ready; see " + log_path;
   return false;
 #else
+  std::vector<char*> cargs;
+  cargs.reserve(args.size() + 2);
+  cargs.push_back(backend.data());
+  for (auto& a : args) cargs.push_back(a.data());
+  cargs.push_back(nullptr);
+
   pid_t pid = ::fork();
   if (pid < 0) {
     out_err = "fork() failed while starting llama-server: " + std::string(std::strerror(errno));
@@ -390,13 +396,7 @@ bool Engine::spawn_and_wait(const std::string& name,
       ::dup2(logfd, STDERR_FILENO);
       ::close(logfd);
     }
-    std::vector<char*> cargs;
-    cargs.reserve(args.size() + 2);
-    cargs.push_back(backend.data());
-    for (auto& a : args) cargs.push_back(a.data());
-    cargs.push_back(nullptr);
     ::execvp(backend.c_str(), cargs.data());
-    std::perror("execvp(llama-server)");
     ::_exit(127);
   }
 

@@ -52,15 +52,27 @@ def write_gguf(path: str, arch="qwen2", name="Qwen2.5-3B-Instruct", layers=36, c
 
 
 def run_cli(bin_path, args, env, check=True):
-    res = subprocess.run(
-        [bin_path] + args,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
+    try:
+        res = subprocess.run(
+            [bin_path] + args,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as e:
+        extra = ""
+        home = env.get("SIMPLER_HOME", "")
+        for lf in ("daemon.log", "llama-server.log"):
+            lp = os.path.join(home, lf)
+            if os.path.isfile(lp):
+                with open(lp, "r", encoding="utf-8", errors="replace") as f:
+                    extra += f"\n--- {lf} ---\n{f.read()[-400:]}"
+        raise AssertionError(
+            f"CLI timed out: {args}\nSTDOUT: {e.stdout!r}\nSTDERR: {e.stderr!r}{extra}"
+        ) from None
     if check and res.returncode != 0:
         raise AssertionError(
             f"CLI failed ({res.returncode}): {args}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"

@@ -795,6 +795,11 @@ int run_command_capture(const std::vector<std::string>& argv,
   ::CloseHandle(h_proc);
   return static_cast<int>(code);
 #else
+  std::vector<char*> cargs;
+  cargs.reserve(argv.size() + 1);
+  for (const auto& a : argv) cargs.push_back(const_cast<char*>(a.c_str()));
+  cargs.push_back(nullptr);
+
   int pipefd[2];
   if (::pipe(pipefd) != 0) return -1;
 
@@ -815,10 +820,6 @@ int run_command_capture(const std::vector<std::string>& argv,
       ::dup2(devnull, STDERR_FILENO);
       ::close(devnull);
     }
-    std::vector<char*> cargs;
-    cargs.reserve(argv.size() + 1);
-    for (const auto& a : argv) cargs.push_back(const_cast<char*>(a.c_str()));
-    cargs.push_back(nullptr);
     ::execvp(cargs[0], cargs.data());
     ::_exit(127);
   }

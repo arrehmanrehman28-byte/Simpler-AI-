@@ -433,6 +433,11 @@ bool ModelRegistry::download_url(const std::string& url, const std::string& dest
     return false;
   }
 
+  std::vector<char*> cargs;
+  cargs.reserve(argv.size() + 1);
+  for (auto& a : argv) cargs.push_back(a.data());
+  cargs.push_back(nullptr);
+
   pid_t pid = ::fork();
   if (pid < 0) {
     if (use_token) { ::close(cfg_pipe[0]); ::close(cfg_pipe[1]); }
@@ -445,9 +450,6 @@ bool ModelRegistry::download_url(const std::string& url, const std::string& dest
       ::dup2(cfg_pipe[0], STDIN_FILENO);
       ::close(cfg_pipe[0]);
     }
-    std::vector<char*> cargs;
-    for (auto& a : argv) cargs.push_back(a.data());
-    cargs.push_back(nullptr);
     ::execvp(curl_bin.c_str(), cargs.data());
     ::_exit(127);
   }
