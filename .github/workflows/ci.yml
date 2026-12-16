@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }} (${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cxx: g++
+            asan: true
+          - os: ubuntu-latest
+            cxx: clang++
+            asan: false
+          - os: macos-latest
+            cxx: clang++
+            asan: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check scripts and Web Studio JS syntax
+        run: |
+          bash -n scripts/install-backend.sh
+          if command -v node >/dev/null 2>&1; then
+            node --check web/app.js
+          fi
+
+      - name: Build release binary
+        run: make -j4 CXX=${{ matrix.cxx }}
+
+      - name: Run unit and E2E tests
+        run: make CXX=${{ matrix.cxx }} test
+
+      - name: Verify config.example.yaml
+        run: ./simpler info --config config.example.yaml
+
+      - name: Run ASan + UBSan suite
+        if: matrix.asan
+        run: |
+          make clean
+          make -j4 CXX=${{ matrix.cxx }} \
+            CXXFLAGS="-O1 -g -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-pthread -fsanitize=address,undefined" test
