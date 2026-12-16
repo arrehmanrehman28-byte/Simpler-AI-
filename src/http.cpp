@@ -440,10 +440,6 @@ void HttpWriter::end_stream() {
   write_all("0\r\n\r\n", 5);
 }
 
-HttpServer::~HttpServer() {
-  stop();
-}
-
 bool HttpServer::listen(const std::string& host, uint16_t port, std::string& err) {
   ensure_sockets_init();
 #ifdef SIGPIPE
@@ -577,9 +573,27 @@ void HttpServer::handle_client(SocketFd fd, std::string remote, const HttpHandle
 
 void HttpServer::serve(HttpHandler handler) {
   while (running_.load()) {
+    SocketFd lfd = listen_fd_;
+    if (!is_valid_socket(lfd)) break;
+#ifdef _WIN32
+    WSAPOLLFD pfd{static_cast<SOCKET>(lfd), POLLRDNORM, 0};
+    int pr = ::WSAPoll(&pfd, 1, 100);
+#else
+    pollfd pfd{lfd, POLLIN, 0};
+    int pr = ::poll(&pfd, 1, 100);
+#endif
+    if (pr == 0) continue;
+    if (pr < 0) {
+      if (sock_is_eintr(sock_errno())) continue;
+      if (!running_.load()) break;
+      sleep_ms(10);
+      continue;
+    }
+    if (!running_.load()) break;
+
     sockaddr_in cli{};
     socklen_t clen = sizeof(cli);
-    SocketFd cfd = static_cast<SocketFd>(::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen));
+    SocketFd cfd = static_cast<SocketFd>(::accept(lfd, reinterpret_cast<sockaddr*>(&cli), &clen));
     if (!is_valid_socket(cfd)) {
       if (sock_is_eintr(sock_errno())) continue;
       if (!running_.load()) break;
@@ -599,26 +613,25 @@ void HttpServer::serve(HttpHandler handler) {
       active_workers_.fetch_sub(1);
     }).detach();
   }
+  // Close the listening socket from the accept thread (avoids cross-thread close/accept races on macOS/BSD).
+  SocketFd fd = listen_fd_;
+  listen_fd_ = kInvalidSocket;
+  close_socket(fd);
   // Brief grace wait so in-flight responses finish cleanly before caller destroys state.
   for (int i = 0; i < 50 && active_workers_.load() > 0; ++i) {
     sleep_ms(20);
   }
 }
 
+HttpServer::~HttpServer() {
+  stop();
+  SocketFd fd = listen_fd_;
+  listen_fd_ = kInvalidSocket;
+  close_socket(fd);
+}
+
 void HttpServer::stop() {
-  bool expected = true;
-  if (running_.compare_exchange_strong(expected, false) || is_valid_socket(listen_fd_)) {
-    SocketFd fd = listen_fd_;
-    listen_fd_ = kInvalidSocket;
-    if (is_valid_socket(fd)) {
-#ifdef _WIN32
-      ::shutdown(static_cast<SOCKET>(fd), SD_BOTH);
-#else
-      ::shutdown(fd, SHUT_RDWR);
-#endif
-      close_socket(fd);
-    }
-  }
+  running_.store(false);
 }
 
 HttpResponse http_request(const std::string& host,

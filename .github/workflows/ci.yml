@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-unix:
     name: ${{ matrix.os }} (${{ matrix.cxx }})
@@ -39,7 +43,13 @@ jobs:
         run: make -j4 CXX=${{ matrix.cxx }}
 
       - name: Run unit and E2E tests
-        run: make CXX=${{ matrix.cxx }} test
+        run: |
+          if ! make CXX=${{ matrix.cxx }} test > /tmp/test.log 2>&1; then
+            cat /tmp/test.log
+            tail -n 15 /tmp/test.log | tr '\n' ' ' | xargs -0 -I{} echo "::error::{}"
+            exit 1
+          fi
+          cat /tmp/test.log
 
       - name: Verify config.example.yaml
         run: ./simpler info --config config.example.yaml
