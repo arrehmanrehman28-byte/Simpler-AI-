@@ -73,9 +73,9 @@ jobs:
         run: |
           make -j4 CXX=g++ PYTHON=python3 \
             CXXFLAGS="-O2 -march=x86-64 -mtune=generic -Wall -Wextra -Wpedantic" \
-            LDFLAGS="-static -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -lpsapi -lshell32" all
+            LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32" all
           strip simpler.exe
-          make CXX=g++ PYTHON=python3 LDFLAGS="-static -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -lpsapi -lshell32" test-unit
+          make CXX=g++ PYTHON=python3 LDFLAGS="-static -static-libgcc -static-libstdc++ -pthread -lws2_32 -lpsapi -lshell32" test-unit
 
       - name: Verify PE imports, stock-PATH startup, and E2E tests
         shell: pwsh
