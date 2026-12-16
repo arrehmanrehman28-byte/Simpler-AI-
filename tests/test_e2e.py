@@ -84,13 +84,16 @@ def run_cli(bin_path, args, env, check=True):
     return res
 
 
-def http_json(port, method, path, payload=None):
+def http_json(port, method, path, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
+    req_headers = dict(headers or {})
+    if data is not None:
+        req_headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"} if data is not None else {},
+        headers=req_headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -219,6 +222,12 @@ def main():
 
             st, models = http_json(port, "GET", "/v1/models")
             assert st == 200 and models["data"][0]["id"] == "demo"
+            st, model_detail = http_json(port, "GET", "/v1/models/demo")
+            assert st == 200 and model_detail["id"] == "demo"
+            st, version = http_json(port, "GET", "/api/version")
+            assert st == 200 and version["version"] == "0.2.0"
+            st, pc_status = http_json(port, "GET", "/api/pc/status")
+            assert st == 200 and isinstance(pc_status, dict)
 
             # 7. Non-streaming OpenAI chat completion + caller temperature override + Simpler key stripping.
             st, comp = http_json(
@@ -354,6 +363,7 @@ def main():
             env_noweb = env.copy()
             noweb_port = free_port()
             env_noweb["SIMPLER_PORT"] = str(noweb_port)
+            env_noweb["SIMPLER_API_KEY"] = "integration-test-key"
             proc = subprocess.Popen(
                 [bin_path, "serve", "--host", "127.0.0.1", "--port", str(noweb_port), "--no-webui"],
                 env=env_noweb,
@@ -368,13 +378,19 @@ def main():
                             break
                     except Exception:
                         time.sleep(0.1)
+                st, health = http_json(noweb_port, "GET", "/health")
+                assert st == 200 and health["auth_required"] is True
+                st, unauth = http_json(noweb_port, "GET", "/api/version")
+                assert st == 401 and "authentication" in unauth["error"]["type"]
+                st, version = http_json(noweb_port, "GET", "/api/version", headers={"X-API-Key": "integration-test-key"})
+                assert st == 200 and version["version"] == "0.2.0"
                 st, hdrs, _ = http_raw(noweb_port, "GET", "/", {"Accept": "text/html"})
                 assert st == 200 and "application/json" in hdrs.get("Content-Type", "")
                 st, _, _ = http_raw(noweb_port, "GET", "/ui")
                 assert st == 404
             finally:
                 try:
-                    http_json(noweb_port, "POST", "/api/shutdown", {})
+                    http_json(noweb_port, "POST", "/api/shutdown", {}, headers={"Authorization": "Bearer integration-test-key"})
                 except Exception:
                     pass
                 try:

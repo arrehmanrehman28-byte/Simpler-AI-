@@ -1169,7 +1169,7 @@ std::string desktop_utf8(const std::wstring& s) {
   return out;
 }
 void desktop_append(DesktopState* s, const std::string& line) {
-  s->transcript_text += line + "\\r\\n\\r\\n";
+  s->transcript_text += line + "\r\n\r\n";
   if (s->transcript_text.size() > 256 * 1024) s->transcript_text.erase(0, s->transcript_text.size() - 200 * 1024);
   std::wstring w = desktop_wide(s->transcript_text);
   SetWindowTextW(s->transcript, w.c_str());
@@ -1187,7 +1187,7 @@ LRESULT CALLBACK desktop_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
   switch (msg) {
     case WM_CREATE: {
-      s->transcript = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Welcome to Simpler AI. Your prompts stay on this PC when using a local model.\\r\\n",
+      s->transcript = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Welcome to Simpler AI. Your prompts stay on this PC when using a local model.\r\n",
           WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
           12, 44, 760, 430, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDesktopTranscriptId)), nullptr, nullptr);
       s->input = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",

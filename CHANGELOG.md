@@ -9,6 +9,7 @@ All notable changes to **Simpler AI** are documented here.
 - External OpenAI-compatible providers stored locally in `~/.simpler-ai/providers.json`; keys are masked in responses and never placed in curl arguments. Requests support non-streaming JSON and streaming SSE through `api:<provider>/<model>` model IDs.
 - Cross-platform PC-control API for status, launch, volume, processes, files, clipboard, screenshots, power, and command execution. Privileged actions require explicit confirmation, controls can be disabled, and controller endpoints are loopback-restricted.
 - Async one-click llama.cpp backend installation endpoint, mock embeddings and PC-action demo responses, API-key session prompt, and refined reduced-motion-aware visual styling.
+- Native Windows desktop coding-agent window and terminal agent workflows. Agent tools include project listing/reading/search, Git status/diff, approval-gated unified patches and shell commands, PC status, and target opening. Patch changes are prechecked and existing files receive timestamped safety backups.
 
 ### Security
 - API-key-protected server routes remain optional for backward compatibility. Health and static Web Studio delivery remain available without a key.

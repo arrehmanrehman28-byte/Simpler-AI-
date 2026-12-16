@@ -7,6 +7,11 @@ server:
   port: 11434
   # Serve the built-in lightweight Web Studio at / and /ui (override with --no-webui).
   webui: true
+  # Optional incoming API key. Leave empty to keep local API routes unauthenticated.
+  # Clients send Authorization: Bearer <key> or X-API-Key: <key>.
+  api_key: ""
+  # Enable local PC-controller API actions (mutating actions still require confirmation).
+  pc_control: true
 
 memory:
   # Hard RAM ceiling for model weights + KV cache + compute buffers + overhead.
